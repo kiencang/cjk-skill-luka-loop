@@ -14,21 +14,21 @@ Skill cho **Gemini Task**: dịch tài liệu PDF **tiếng Trung (giản thể 
 > Người dùng không nên tải lên nội dung vi phạm bản quyền hoặc các chính sách khác của Google. Xem thêm chính sách của Google tại đây: [https://policies.google.com/terms/generative-ai/use-policy](https://policies.google.com/terms/generative-ai/use-policy)
 
 ## Minh họa kết quả dịch (Trung – Nhật – Hàn)
-Dưới đây là 3 tài liệu khoa học mẫu 1 trang (bản gốc bên trái, bản dịch tiếng Việt giữ bố cục bên phải) do `cjk-skill-luka-loop` tạo ra. Bạn có thể tải trực tiếp các tệp PDF trong thư mục [demo/](demo/) để tự thử nghiệm trên Gemini Task.
+Dưới đây là 3 tài liệu khoa học mẫu 1 trang (bản gốc bên trái, bản dịch tiếng Việt giữ bố cục bên phải) do `cjk-skill-luka-loop` tạo ra.
 
 <p align="center">
   <img src="demo/demo-zh.png" alt="Minh họa dịch tiếng Trung sang tiếng Việt giữ bố cục: Nghịch lý gấu trúc khổng lồ">
-  <br><em><strong>Tiếng Trung:</strong> bản gốc (<a href="demo/zh_giant_panda_paradox.pdf">PDF mẫu</a>) và bản dịch giữ bố cục (<a href="demo/giai_ma_nghich_ly_gau_truc_khong_lo.html">HTML</a>).</em>
+  <br><em><strong>Tiếng Trung:</strong> bản gốc (trái) và bản dịch tiếng Việt giữ bố cục (phải).</em>
 </p>
 
 <p align="center">
   <img src="demo/demo-ja.png" alt="Minh họa dịch tiếng Nhật sang tiếng Việt giữ bố cục: Mô phỏng sinh học trên tàu Shinkansen">
-  <br><em><strong>Tiếng Nhật:</strong> bản gốc (<a href="demo/ja_shinkansen_kingfisher.pdf">PDF mẫu</a>) và bản dịch giữ bố cục (<a href="demo/mo_phong_sinh_hoc_tau_shinkansen.html">HTML</a>).</em>
+  <br><em><strong>Tiếng Nhật:</strong> bản gốc (trái) và bản dịch tiếng Việt giữ bố cục (phải).</em>
 </p>
 
 <p align="center">
   <img src="demo/demo-ko.png" alt="Minh họa dịch tiếng Hàn sang tiếng Việt giữ bố cục: Khoa học vi sinh trong hũ sành Onggi">
-  <br><em><strong>Tiếng Hàn:</strong> bản gốc (<a href="demo/ko_onggi_kimchi_fermentation.pdf">PDF mẫu</a>) và bản dịch giữ bố cục (<a href="demo/khoa_hoc_vi_sinh_hu_sanh_onggi.html">HTML</a>).</em>
+  <br><em><strong>Tiếng Hàn:</strong> bản gốc (trái) và bản dịch tiếng Việt giữ bố cục (phải).</em>
 </p>
 
 ## Ưu điểm chính
