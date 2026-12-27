@@ -149,16 +149,25 @@ _ZH_EN_PROSE_RE = re.compile(
 # Japanese (`ja`) patterns
 # ---------------------------------------------------------------------------
 
+# Multi-level Japanese white-paper number-first prefix (requires >= 1 separator, e.g. "3-2-4-1図", "5-5-7図", "1-4-3②図").
+_JA_MULTI_LEVEL_NUM = r"[0-9０-９]+(?:\s*[\-‐‑－–—−.．][0-9０-９]+)+"
 _JA_ONLY_FIG_BODY = (
     rf"(?:(?:附|付|補|続|参考)?(?:図表|図|写真){_CJK_CAPTION_ID}"
     r"|(?:参考)?写真\s*[:：](?=\s*\S)"
-    rf"|(?:附|付|補)?第\s*(?:{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*(?:図表|図|写真)"
-    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?)"
+    rf"|(?:附|付|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?(?:図表|図|写真)"
+    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
+    rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*(?:図表|図|写真)"
+    rf"|{_JA_MULTI_LEVEL_NUM}(?:\s*[①-⑳])?\s*(?:図表|図)"
+    r"|資料\s*特[\-‐‑－–—−]\s*[0-9０-９]+)"
 )
 _JA_ONLY_TAB_BODY = (
     rf"(?:(?:附|付|補|続|参考)?表{_CJK_CAPTION_ID}"
-    rf"|(?:附|付|補)?第\s*(?:{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*表"
-    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?)"
+    rf"|(?:附|付|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?表"
+    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
+    rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*表"
+    rf"|{_JA_MULTI_LEVEL_NUM}(?:\s*[①-⑳])?\s*表)"
 )
 _JA_ONLY_FIG_RE = re.compile(_wrap_optional_brackets(_JA_ONLY_FIG_BODY))
 _JA_ONLY_TAB_RE = re.compile(_wrap_optional_brackets(_JA_ONLY_TAB_BODY))
@@ -192,8 +201,8 @@ _KO_CAPTION_ID = (
     rf"\s*[\-‐‑－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
     r"(?![0-9０-９])"
 )
-_KO_ONLY_FIG_RE = re.compile(_wrap_optional_brackets(rf"(?:그림|도표|사진|부도){_KO_CAPTION_ID}"))
-_KO_ONLY_TAB_RE = re.compile(_wrap_optional_brackets(rf"(?:표|부표){_KO_CAPTION_ID}"))
+_KO_ONLY_FIG_RE = re.compile(_wrap_optional_brackets(rf"(?:부록\s*)?(?:그림|도표|사진|부도){_KO_CAPTION_ID}"))
+_KO_ONLY_TAB_RE = re.compile(_wrap_optional_brackets(rf"(?:부록\s*)?(?:표|부표){_KO_CAPTION_ID}"))
 
 _KO_PROSE_BODY = (
     r"(?:\s*[）\)\]］】》〉]"
@@ -215,13 +224,20 @@ _KO_EN_PROSE_RE = re.compile(
 _COMBINED_ZH_JA_FIG_BODY = (
     rf"(?:(?:附|付|补|補|续|續|続|参考)?(?:図表|[图圖図]|写真){_CJK_CAPTION_ID}"
     r"|(?:参考)?写真\s*[:：](?=\s*\S)"
-    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*(?:図表|[图圖図]|写真)"
-    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?)"
+    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?(?:図表|[图圖図]|写真)"
+    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
+    rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*(?:図表|図|写真)"
+    rf"|{_JA_MULTI_LEVEL_NUM}(?:\s*[①-⑳])?\s*(?:図表|図)"
+    r"|資料\s*特[\-‐‑－–—−]\s*[0-9０-９]+)"
 )
 _COMBINED_ZH_JA_TAB_BODY = (
     rf"(?:(?:附|付|补|補|续|續|続|参考)?表{_CJK_CAPTION_ID}"
-    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*表"
-    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?)"
+    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?表"
+    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
+    rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*表"
+    rf"|{_JA_MULTI_LEVEL_NUM}(?:\s*[①-⑳])?\s*表)"
 )
 _ZH_FIG_CAPTION_RE = re.compile(_wrap_optional_brackets(_COMBINED_ZH_JA_FIG_BODY))
 _ZH_TAB_CAPTION_RE = re.compile(_wrap_optional_brackets(_COMBINED_ZH_JA_TAB_BODY))
@@ -303,6 +319,14 @@ _AUTO_FOOTER_NOTE_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 
+# Japanese "図表" labels BOTH charts and data tables, so table checks still apply when no chart ink exists.
+_JA_AMBIGUOUS_FIG_TAB_RE = re.compile(r"図表")
+# Korean 개조식 bullet-sentence nominalized endings ("... 등 순임", "... 증가함", "... 확인됨") never end a chart label.
+_KO_NARRATIVE_TAIL_RE = re.compile(
+    r"(?:순임|증가함|감소함|확인됨|나타남|추정됨|필요함|예정임|가능함|해당함|수준임|상태임|유지됨|진행됨|포함됨|구성됨)$"
+)
+
+
 @dataclass(frozen=True)
 class LanguageProfile:
     """Per-language policy bundle injected into `PageContext` and text/caption/vector rules."""
@@ -318,6 +342,9 @@ class LanguageProfile:
     count_words_fn: Callable[[str], int]
     above_caption_subtitle_max_words: int = 32
     above_caption_subtitle_span_overlap: bool = False
+    ambiguous_fig_tab_caption_rx: re.Pattern[str] | None = None
+    left_axis_label_max_words: int = 8
+    narrative_tail_rx: re.Pattern[str] | None = None
 
     def count_words(self, text: str) -> int:
         return self.count_words_fn(text)
@@ -349,6 +376,8 @@ JA_PROFILE = LanguageProfile(
     count_words_fn=count_words_cjk,
     above_caption_subtitle_max_words=40,
     above_caption_subtitle_span_overlap=True,
+    ambiguous_fig_tab_caption_rx=_JA_AMBIGUOUS_FIG_TAB_RE,
+    left_axis_label_max_words=14,
 )
 
 KO_PROFILE = LanguageProfile(
@@ -363,6 +392,7 @@ KO_PROFILE = LanguageProfile(
     count_words_fn=count_words_ko,
     above_caption_subtitle_max_words=32,
     above_caption_subtitle_span_overlap=False,
+    narrative_tail_rx=_KO_NARRATIVE_TAIL_RE,
 )
 
 AUTO_PROFILE = LanguageProfile(
@@ -379,6 +409,8 @@ AUTO_PROFILE = LanguageProfile(
     count_words_fn=count_words_auto,
     above_caption_subtitle_max_words=40,
     above_caption_subtitle_span_overlap=True,
+    ambiguous_fig_tab_caption_rx=_JA_AMBIGUOUS_FIG_TAB_RE,
+    narrative_tail_rx=_KO_NARRATIVE_TAIL_RE,
 )
 
 _PROFILES: dict[str, LanguageProfile] = {

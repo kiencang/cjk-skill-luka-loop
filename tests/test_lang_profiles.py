@@ -59,11 +59,25 @@ class TestLanguageProfileIsolation(unittest.TestCase):
         self.assertEqual(_classify_text_block("図10(a)から，石炭専焼でも", JA_PROFILE), "text")
         self.assertEqual(_classify_text_block("図13(a)，図13(b)に火炉出口における", JA_PROFILE), "text")
         self.assertEqual(_classify_text_block("図（２）（３））38。", JA_PROFILE), "text")
+        # Japanese white-paper caption formats (Roman/alpha, Column, Reference, multi-level number-first, Forestry).
+        self.assertEqual(_classify_text_block("第 I-2-2-7 図 鉱工業生産の推移", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("コラム３－１－３図 年齢階級別の実質等価消費", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("【コラム２－２図 フルタイム労働者の賃金プレミアム】", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("第1-3-8参考1図 生産年齢人口の推移", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("3-2-4-1図 少年院入院者の人員の推移", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("1-4-3②図 価格交渉・価格転嫁の動向", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("資料 特-6 スギ花粉飛散総数の推移", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("3-2-4-1図は、少年院入院者の推移を見たものである。", JA_PROFILE), "text")
+        self.assertEqual(_classify_text_block("資料：総務省「労働力調査」", JA_PROFILE), "text")
+        self.assertEqual(_classify_text_block("3-2-4-1図 少年院入院者の人員の推移", ZH_PROFILE), "text")
         self.assertEqual(_classify_text_block("그림 1 연구 모형", JA_PROFILE), "text")
         self.assertEqual(_classify_text_block("图1 模型结构", JA_PROFILE), "text")
 
-        # Korean profile accepts KO + EN, rejects subpanel inline prose, ignores ZH/JA-only captions.
+        # Korean profile accepts KO + EN (including appendix 부록), rejects subpanel inline prose, ignores ZH/JA.
         self.assertEqual(_classify_text_block("[그림 3-1] 공연수요의 가격탄력성", KO_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("부록 그림 4. 계속", KO_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("부록 표 2-1 지역별 현황", KO_PROFILE), "tab_caption")
+        self.assertEqual(_classify_text_block("부록 그림 4. 계속", ZH_PROFILE), "text")
         self.assertEqual(_classify_text_block("<표 2-1> 평균 티켓가격", KO_PROFILE), "tab_caption")
         self.assertEqual(_classify_text_block("그림 1(a)에서 확인되는 바와 같이", KO_PROFILE), "text")
         self.assertEqual(_classify_text_block("图1 模型结构", KO_PROFILE), "text")
@@ -298,6 +312,89 @@ class TestGeometricBackdropBannerAndProfiles(unittest.TestCase):
             h_axes = [dr for dr in drawings if dr["rect"].height == 0.0 and dr["rect"].width >= 200.0]
             self.assertEqual(len(v_axes), 1, f"vertical axis dropped: {drawings}")
             self.assertEqual(len(h_axes), 1, f"horizontal axis dropped: {drawings}")
+
+    def test_japanese_ambiguous_zuhyou_table_is_rejected_while_chart_is_kept(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        # Framed 4x4 pure data table labeled with Japanese "図表" (no curves, no colored bars).
+        page.draw_rect(pymupdf.Rect(63, 180, 535, 340), color=(0.5, 0.5, 0.5), fill=None)
+        page.insert_text((72, 200), "図表Ⅱ-1-12-3 営業損益の推移", fontname="japan", fontsize=9.5)
+        for r in range(5):
+            y = 220 + r * 26
+            page.draw_line((72, y), (520, y), color=(0, 0, 0), width=0.5)
+        for c in range(5):
+            x = 72 + c * 112
+            page.draw_line((x, 220), (x, 324), color=(0, 0, 0), width=0.5)
+        headers = ("Year", "2021", "2022", "2023")
+        for c, htxt in enumerate(headers):
+            page.insert_text((82 + c * 112, 237), htxt, fontsize=9)
+        for r in range(3):
+            for c in range(4):
+                page.insert_text((82 + c * 112, 263 + r * 26), f"{100 + r * 10 + c}", fontsize=9)
+        _ctx, candidates, _ = _run_page_pipeline(page, profile=JA_PROFILE)
+        doc.close()
+        self.assertEqual(candidates, [])
+
+    def test_korean_wrapped_sentence_tail_above_raster_is_not_absorbed(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=556, height=754)
+        page.insert_text((103, 276), "17.1%) 등 순임", fontname="korea", fontsize=9.5)
+        pie_png = self._png_bytes(320, 160, (70, 130, 190))
+        page.insert_image(pymupdf.Rect(116, 295, 453, 458), stream=pie_png, keep_proportion=False)
+        page.insert_text((170, 476), "[그림 3-5] 부처별 신규사업 현황", fontname="korea", fontsize=9.5)
+        _ctx, candidates, _ = _run_page_pipeline(page, profile=KO_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1)
+        self.assertGreaterEqual(candidates[0].rect.y0, 290.0, f"absorbed Korean prose tail: {candidates[0].rect}")
+
+    def test_chinese_above_caption_bridges_subtitle_plus_subpanel_row_and_absorbs_swatch_legend(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=612, height=792)
+        # 1) Above caption + 1-line subtitle + 1-line "a) ... b) ..." subpanel header row above bar chart.
+        page.insert_text((71, 298), "图 0.7 岗位流失对劳动力影响分布", fontname="china-s", fontsize=9.5)
+        page.insert_text((130, 316), "CGE情景下相对于2018年流失与增加岗位的分布假设特征不变", fontname="china-s", fontsize=8.5)
+        page.insert_text(
+            (72, 334),
+            "a) 收缩行业的工人特征（相对于2018年的百分比变化）  b) 扩张行业的工人特征（相对2018年的百分比变化）",
+            fontname="china-s",
+            fontsize=8.0,
+        )
+        for i in range(6):
+            page.draw_rect(pymupdf.Rect(98 + i * 32, 348 + i * 6, 120 + i * 32, 460), color=(0, 0, 0), fill=(0.2, 0.5, 0.8))
+        page.draw_line((90, 460), (295, 460), color=(0, 0, 0), width=1.0)
+        page.draw_line((90, 348), (90, 460), color=(0, 0, 0), width=1.0)
+        # 2) Right-side legend bridged by colored 4x4 swatch squares (gap ~25 pt > label_gap_right=20 pt).
+        page.draw_rect(pymupdf.Rect(312, 400, 316, 404), color=None, fill=(0.85, 0.35, 0.45))
+        page.insert_text((320, 405), "国际航空", fontname="china-s", fontsize=8.0)
+        page.draw_rect(pymupdf.Rect(312, 416, 316, 420), color=None, fill=(0.35, 0.45, 0.85))
+        page.insert_text((320, 421), "国际海运", fontname="china-s", fontsize=8.0)
+        ctx, candidates, _ = _run_page_pipeline(page, profile=ZH_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1)
+        self.assertIsNotNone(candidates[0].caption_idx)
+        self.assertIn("图 0.7", ctx.fig_captions[candidates[0].caption_idx].text)
+        self.assertGreaterEqual(candidates[0].rect.x1, 350.0, f"missed right legend: {candidates[0].rect}")
+
+    def test_japanese_horizontal_bar_long_left_survey_labels_are_not_sliced(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((65, 92), "図表Ⅱ-1-11-17 デジタル化に関して現在認識している課題や障壁", fontname="japan", fontsize=9.5)
+        # Horizontal bar chart at x=220..480, y=110..320 with short and long (10-11 word) left survey labels.
+        page.draw_line((220, 110), (220, 320), color=(0, 0, 0), width=0.8)
+        labels = [
+            (130, 115, "明確な目的・目標が定まっていない"),
+            (165, 165, "規制・制度による障壁"),
+            (200, 102, "アナログな文化・価値観が定着している"),
+            (235, 190, "人材不足"),
+            (270, 108, "デジタル技術の知識・リテラシー不足"),
+        ]
+        for y, x0, txt in labels:
+            page.draw_rect(pymupdf.Rect(220, y - 8, 390, y + 6), color=(0, 0, 0), fill=(0.3, 0.55, 0.85))
+            page.insert_text((x0, y + 2), txt, fontname="japan", fontsize=7.5)
+        _ctx, candidates, _ = _run_page_pipeline(page, profile=JA_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1)
+        self.assertLessEqual(candidates[0].rect.x0, 106.0, f"left survey labels sliced: {candidates[0].rect}")
 
 
 if __name__ == "__main__":

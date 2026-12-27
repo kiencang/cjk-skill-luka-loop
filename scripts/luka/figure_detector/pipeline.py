@@ -227,7 +227,18 @@ def _is_label_row(tb, cfg: DetectorConfig = DEFAULT_CONFIG, profile: LanguagePro
     )
 
 
-def _label_lines(ctx: PageContext) -> list[tuple[pymupdf.Rect, bool]]:
+def _has_unmatched_closing_bracket(text: str) -> bool:
+    """True when a line contains a closing bracket without an earlier matching opener (wrapped prose tail)."""
+    for op, cl in (("(", ")"), ("（", "）"), ("[", "]"), ("【", "】")):
+        ci = text.find(cl)
+        if ci != -1:
+            oi = text.find(op)
+            if oi == -1 or ci < oi:
+                return True
+    return False
+
+
+def _label_lines(ctx: PageContext, *, max_words: int = 8) -> list[tuple[pymupdf.Rect, bool]]:
     """Label-like text lines outside captions, prose and page margins, as (rect, set larger than body text)."""
     lines: dict[tuple[int, int], pymupdf.Rect] = {}
     words: dict[tuple[int, int], list[str]] = {}
@@ -247,10 +258,13 @@ def _label_lines(ctx: PageContext) -> list[tuple[pymupdf.Rect, bool]]:
     # while axis labels, ticks and legends are the same size or smaller.
     heights = sorted(wr.height for wr in ctx.word_rects if wr.width >= wr.height)
     body = heights[len(heights) // 2] if heights else 0.0
+    width_cap = 0.35 * ctx.pw if max_words > 8 else 0.55 * ctx.pw
+    tail_rx = ctx.profile.narrative_tail_rx
 
     def looks_like_label(r: pymupdf.Rect, ws: list[str]) -> bool:
-        n_words = ctx.profile.count_words(" ".join(ws))
-        if len(ws) > 8 or n_words > 8 or r.is_empty or r.width > 0.55 * ctx.pw:
+        joined = " ".join(ws)
+        n_words = ctx.profile.count_words(joined)
+        if len(ws) > max_words or n_words > max_words or r.is_empty or r.width > width_cap:
             return False
         if len(ws) >= 2 and ws[-1].endswith((".", ";", ":", ",")):
             return False  # the tail of a sentence
@@ -260,6 +274,10 @@ def _label_lines(ctx: PageContext) -> list[tuple[pymupdf.Rect, bool]]:
             return False  # CJK prose clause break
         if ws[-1].endswith("-") and len(ws[-1]) > 1:
             return False  # a hyphenated line break inside running text
+        if _has_unmatched_closing_bracket(joined):
+            return False  # wrapped tail of a parenthetical sentence, e.g. "17.1%) 등 순임"
+        if tail_rx is not None and len(ws) >= 2 and tail_rx.search(ws[-1]):
+            return False  # Korean 개조식 bullet-sentence ending
         return not _EQUATION_NUMBER_RE.match(ws[-1])  # a display equation: "... (12)"
 
     owners: dict[tuple[int, int], int] = {}
@@ -387,6 +405,21 @@ def _across_gutter(box: pymupdf.Rect, line: pymupdf.Rect, gutters: list[tuple[fl
     return False
 
 
+def _colored_legend_swatches(ctx: PageContext) -> list[pymupdf.Rect]:
+    """Small saturated filled legend swatches (dots/squares 2–14 pt) that sit between a chart and its legend text."""
+    out: list[pymupdf.Rect] = []
+    for dr in ctx.drawings:
+        fill = dr.get("fill")
+        if not fill or len(fill) != 3:
+            continue
+        if (max(fill) - min(fill)) <= 0.10:
+            continue  # ignore neutral white/gray/black bullets
+        r = dr["rect"]
+        if 2.0 <= max(r.width, r.height) <= 14.0 and min(r.width, r.height) >= 1.5:
+            out.append(r)
+    return out
+
+
 def _attach_adjacent_label_lines(
     candidates: list[CandidateBox], ctx: PageContext, cfg: DetectorConfig, col_edges: Sequence[ColumnEdge] = ()
 ) -> None:
@@ -399,8 +432,19 @@ def _attach_adjacent_label_lines(
     beside it).
     """
     lines = _label_lines(ctx)
-    if not lines:
+    left_max_w = ctx.profile.left_axis_label_max_words
+    long_left_lines: list[tuple[pymupdf.Rect, bool]] = []
+    if left_max_w > 8:
+        base_rects_set = {(round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1)) for r, _ in lines}
+        long_left_lines = [
+            (r, lg)
+            for r, lg in _label_lines(ctx, max_words=left_max_w)
+            if (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1)) not in base_rects_set
+            and r.height <= 18.0
+        ]
+    if not lines and not long_left_lines:
         return
+    swatches = _colored_legend_swatches(ctx)
     gutters = _column_gutters(ctx, [c.rect for c in candidates])
     captions = [tb.rect for tb in ctx.fig_captions + ctx.tab_captions]
     # (rect, is a tick-value / short-label row): such a row is not prose when it sits within label_row_max_gap pt
@@ -436,7 +480,16 @@ def _attach_adjacent_label_lines(
                 elif lr.x1 <= cur.x0 + 3 and vo >= 0.5 * lr.height:
                     ok = cur.x0 - lr.x1 <= gaps[0]
                 elif lr.x0 >= cur.x1 - 3 and vo >= 0.5 * lr.height:
-                    ok = lr.x0 - cur.x1 <= gaps[1]
+                    gap_r = lr.x0 - cur.x1
+                    ok = gap_r <= gaps[1] or (
+                        gap_r <= 36.0
+                        and any(
+                            cur.x1 - 2.0 <= sw.x0
+                            and sw.x1 <= lr.x0 + 2.0
+                            and min(lr.y1, sw.y1) - max(lr.y0, sw.y0) >= 0.0
+                            for sw in swatches
+                        )
+                    )
                 elif lr.y1 <= cur.y0 + 3 and ho >= 0.5 * lr.width:
                     # above the figure, a line set larger than the body text is a heading, not a panel title
                     ok = not large and cur.y0 - lr.y1 <= gaps[2]
@@ -473,6 +526,39 @@ def _attach_adjacent_label_lines(
                     continue  # a table row (tables are only searched once something is about to be attached)
                 cur = expanded
                 changed = True
+            # Long single-line left Y-axis survey labels (e.g. Japanese horizontal bar charts) whose right end
+            # straddles `cur.x0` or sits right beside `cur.x0` strictly inside `cur`'s vertical span.
+            if cand.source != "raster" and long_left_lines:
+                for lr, _large in long_left_lines:
+                    if cur.contains(lr):
+                        continue
+                    vo = max(0.0, min(cur.y1, lr.y1) - max(cur.y0, lr.y0))
+                    if vo < 0.8 * lr.height:
+                        continue
+                    straddles_left = lr.x0 < cur.x0 and cur.x0 < lr.x1 <= cur.x1
+                    close_left = lr.x1 <= cur.x0 + 3.0 and (cur.x0 - lr.x1) <= gaps[0]
+                    if not (straddles_left or close_left):
+                        continue
+                    if gutters and _across_gutter(orig, lr, gutters):
+                        continue
+                    if col_edges and _crosses_column_edge(orig, lr, col_edges):
+                        continue
+                    expanded = cur | lr
+                    if _newly_covers_main_text(ctx, (cur,), expanded, cfg) is not None:
+                        continue
+                    # Horizontal bar survey labels on the left of a chart can reach ~120 pt wide;
+                    # cap at 2x label_max_growth (120 pt) so a straddling label is never sliced in half.
+                    if orig.x0 - expanded.x0 > 2.0 * cfg.label_max_growth:
+                        continue
+                    if any(expanded.intersects(c + (-2, -2, 2, 2)) for c in captions):
+                        continue
+                    shrunk = [o + (1, 1, -1, -1) for o in others]
+                    if any(expanded.intersects(o) for o in shrunk if not o.is_empty):
+                        continue
+                    if any((t + (-1, -1, 1, 1)).contains(lr) for t in tables()):
+                        continue
+                    cur = expanded
+                    changed = True
             if not changed:
                 break
         if cur != orig:

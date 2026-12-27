@@ -297,19 +297,31 @@ class _ClusterFeatures:
         self.cfg = cfg
 
     @cached_property
-    def has_fig_cap(self) -> bool:
-        """A figure caption sits below/above the cluster, or inside its top/bottom banner (framed figure card)."""
+    def matched_fig_cap_idx(self) -> int | None:
+        """Index of a non-side figure caption matched to the cluster (or inner framed-card caption), else None."""
         cap_idx, cap_side, _ = _match_caption_scored(
             self.rect, self.ctx.fig_captions, self.ctx.text_blocks, cfg=self.cfg, profile=self.ctx.profile
         )
         if cap_idx is None or cap_side == "side":
-            return False
+            return None
         if cap_side == "inner" and any(
             (self.rect & tc.rect).get_area() >= 0.65 * max(1.0, tc.rect.get_area())
             for tc in self.ctx.tab_captions
         ):
-            return False
-        return True
+            return None
+        return cap_idx
+
+    @cached_property
+    def has_fig_cap(self) -> bool:
+        """A figure caption sits below/above the cluster, or inside its top/bottom banner (framed figure card)."""
+        return self.matched_fig_cap_idx is not None
+
+    @cached_property
+    def has_only_ambiguous_fig_cap(self) -> bool:
+        """True when the matched figure caption uses an ambiguous figure/table prefix (e.g. Japanese `図表`)."""
+        rx = self.ctx.profile.ambiguous_fig_tab_caption_rx
+        idx = self.matched_fig_cap_idx
+        return bool(rx is not None and idx is not None and not self.has_tab_cap and rx.search(self.ctx.fig_captions[idx].text))
 
     @cached_property
     def has_tab_cap(self) -> bool:
@@ -492,11 +504,25 @@ def _reject_table_caption(f: _ClusterFeatures) -> FilterDecision | None:
 
 def _reject_pymupdf_table(f: _ClusterFeatures) -> FilterDecision | None:
     """Curve-poor text-bearing cluster that PyMuPDF recognizes as a real table (not a dense heatmap)."""
-    if (f.has_fig_cap and not f.has_tab_cap) or f.has_curves_12:
+    if f.has_curves_12:
         return None
+    ambiguous_table_check = False
+    if f.has_fig_cap and not f.has_tab_cap:
+        # Japanese white papers label both charts and tables as "図表"; still reject pure data tables
+        # (no raster, no curves, no colored bars) with >= 3x3 cells so they render as HTML tables.
+        if (
+            getattr(f, "has_only_ambiguous_fig_cap", False)
+            and not f.has_raster
+            and not f.has_curves_1
+            and not getattr(f, "has_colored_bars", False)
+        ):
+            ambiguous_table_check = True
+        else:
+            return None
     rect, ctx, word_count = f.rect, f.ctx, f.word_count
     # Check cached page-level tables first; fallback to clip find_tables only if cluster has grid lines.
     rect_area = max(1.0, rect.get_area())
+    min_dim_cells = 3 if ambiguous_table_check else 2
     if word_count < 6:
         # Still reject an uncaptioned, raster/curve/bar-free single column (e.g. checkbox column) lying
         # wholly (>= 80%) inside a multi-row multi-column table already detected on the page.
@@ -514,8 +540,8 @@ def _reject_pymupdf_table(f: _ClusterFeatures) -> FilterDecision | None:
         return None
     matched_tab = any(
         (t.rect & rect).get_area() > 0.45 * rect_area
-        and t.row_count >= 2
-        and t.col_count >= 2
+        and t.row_count >= min_dim_cells
+        and t.col_count >= min_dim_cells
         and not _is_dense_heatmap_not_table(t, word_count)
         for t in ctx.get_page_tables()
     )
@@ -523,8 +549,8 @@ def _reject_pymupdf_table(f: _ClusterFeatures) -> FilterDecision | None:
         clip_tabs = ctx.find_tables_in_clip(rect)
         matched_tab = any(
             t.rect.get_area() > 0.45 * rect_area
-            and t.row_count >= 2
-            and t.col_count >= 2
+            and t.row_count >= min_dim_cells
+            and t.col_count >= min_dim_cells
             and not _is_dense_heatmap_not_table(t, word_count)
             for t in clip_tabs
         )

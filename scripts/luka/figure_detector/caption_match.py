@@ -141,6 +141,19 @@ def _match_caption_scored(
                     and _horiz_overlap(tb.rect, sub_ref) >= 20.0
                 ):
                     continue
+                # 1-line subpanel header row ("a) ... b) ...") sitting immediately above a multi-panel figure.
+                if (
+                    cr.y1 <= rect.y0
+                    and tb.kind == "text"
+                    and tb.rows == 1
+                    and tb.rect.height <= 18.0
+                    and tb.word_count <= 45
+                    and 0.0 <= rect.y0 - tb.rect.y1 <= 18.0
+                    and _horiz_overlap(tb.rect, span) >= 20.0
+                ):
+                    tb_cleaned = _clean_text(tb.text)
+                    if _SUBPANEL_LABEL_RE.match(tb_cleaned) and not tb_cleaned.endswith((".", "。", "！", "？", "；")):
+                        continue
                 if _horiz_overlap(tb.rect, span) >= 20.0 and (
                     (rect.y1 <= tb.rect.y0 + 2 and tb.rect.y1 <= cr.y0 + 2)
                     or (cr.y1 <= tb.rect.y0 + 2 and tb.rect.y1 <= rect.y0 + 2)
