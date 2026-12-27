@@ -2,6 +2,16 @@
 
 Phiên bản hiện tại của Skill ghi trong tệp [version.txt](./version.txt). Bản phát hành đầy đủ xem tại [GitHub Releases](https://github.com/kiencang/cjk-skill-luka-loop/releases).
 
+## [0.3.8] - 2026-12-28
+- **Tăng độ phủ và độ trọn vẹn khi tách biểu đồ trên cả bộ PyMuPDF lẫn bộ dự phòng (Gemini Task):**
+  - **Cứu các biểu đồ thanh ngang và thanh chồng 100% có in số liệu lên thanh:** các thanh dữ liệu biểu đồ không còn bị xóa nhầm như dải tô sáng chữ hay dải nền, giúp giữ trọn cả các biểu đồ khảo sát nhiều thanh (như `図120-7`, `그림 부록 1-나-9`).
+  - **Giữ trọn nhãn trục và chú giải sát mép biểu đồ:** chú thích hình nằm sát đỉnh biểu đồ không còn nuốt nhầm mốc trục đầu tiên (`80.0%`, `%`, `（％）`) hay khóa đứng việc ôm nhãn ở 3 cạnh còn lại; cột nhãn trục dọc nhiều hạng mục (như cột 39 tên nước OECD) và mốc năm trục X vẽ bằng nét vector mảnh cũng được ôm gọn vào khung hình.
+  - **Khử trùng chữ giả-in-đậm ở bộ dự phòng:** khắc phục lỗi PDF vẽ đè chữ hai lần khiến chú thích bị nhân đôi ký tự (`資資料料 特特－－1166`), giúp nối đúng chú thích và giữ liền các hình ghép nhiều phần thay vì tách vụn.
+- **Lọc sạch hơn các khung bảng đơn, hộp tiêu đề mục lục và logo/thủy ấn lặp lại:** tự loại bỏ ô bảng đơn rỗng ruột vẽ rời viền, hộp tiêu đề chương và huy hiệu mục lục dạng vector (`제6장…`, `목차`, `표차례`, `그림차례`, `はじめに`), logo đầu/chân trang lặp ở các trang chẵn–lẻ và thủy ấn chìm dưới trang mã nguồn — giảm mạnh hình rác mà không làm mất hình thật.
+- **Mở rộng nhận diện chú thích riêng cho tiếng Hàn và tiếng Nhật, đồng thời tổ chức tách nhóm từ khóa chia sách theo từng ngôn ngữ:** nhận diện thêm phụ lục Hàn đảo thứ tự kèm chỉ số chữ Hangul (`그림 부록 1-나-9`, `표 부록 2-가-3`), chú thích Nhật có số phụ trong ngoặc (`第1-(1)-6図`, `第1-(1)-10図`) và mã khung 3 cấp (`【第261-3-1】`).
+- **Thêm 3 mẫu minh họa khoa học Trung – Nhật – Hàn trên README** (được loại khỏi gói `.zip` để giữ nhẹ dung lượng tải về).
+- Kiểm chứng bằng soi mắt đợt 2 trên 690 trang mới (81 cuốn sách Trung–Nhật–Hàn), chạy dịch thực tế 30 trang bằng Gemini Helium Medium ở chế độ dự phòng (3/3 tự nhận diện ngôn ngữ, 34/34 hình thật được tách, 0 rò rỉ chữ CJK, 30/30 trang in 1:1) và 459/459 test đơn vị/bản gộp đạt 100%.
+
 ## [0.3.7] - 2026-12-28
 - **Tách riêng 3 hồ sơ tách hình cô lập cho tiếng Trung, tiếng Nhật và tiếng Hàn (cùng chế độ tự động cho bản scan/đa ngữ):** trên cùng lõi hình học chung, bộ tách hình tự động kích hoạt đúng hồ sơ theo ngôn ngữ phát hiện từ thân bài (kiểm chứng 66/66 tài liệu nhận đúng hồ sơ 100%), giúp tinh chỉnh quy tắc riêng cho một ngôn ngữ mà không gây ảnh hưởng chéo sang hai ngôn ngữ còn lại.
 - **Khắc phục lỗi bộ dự phòng (dùng trên Gemini Task) làm mất đường trục nét mảnh trên PDF có lề xén in ấn (`CropBox`):** các đường kẻ trục dọc và ngang thuần vector nay được giữ trọn thay vì bị bỏ sót, khôi phục đầy đủ khung và nửa dưới các biểu đồ thống kê (như loạt báo cáo `KOSTAT`) ngang bằng với PyMuPDF.
