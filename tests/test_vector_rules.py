@@ -65,6 +65,7 @@ class TestRuleTable(unittest.TestCase):
                 "_reject_uncaptioned_high_words",
                 "_reject_table_caption",
                 "_reject_pymupdf_table",
+                "_reject_table_column_slice",
                 "_reject_prose_box",
                 "_reject_trivial_shape",
                 "_reject_tall_narrow_column",

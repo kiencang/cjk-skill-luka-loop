@@ -492,11 +492,26 @@ def _reject_table_caption(f: _ClusterFeatures) -> FilterDecision | None:
 
 def _reject_pymupdf_table(f: _ClusterFeatures) -> FilterDecision | None:
     """Curve-poor text-bearing cluster that PyMuPDF recognizes as a real table (not a dense heatmap)."""
-    if f.word_count < 6 or (f.has_fig_cap and not f.has_tab_cap) or f.has_curves_12:
+    if (f.has_fig_cap and not f.has_tab_cap) or f.has_curves_12:
         return None
     rect, ctx, word_count = f.rect, f.ctx, f.word_count
     # Check cached page-level tables first; fallback to clip find_tables only if cluster has grid lines.
     rect_area = max(1.0, rect.get_area())
+    if word_count < 6:
+        # Still reject an uncaptioned, raster/curve/bar-free single column (e.g. checkbox column) lying
+        # wholly (>= 80%) inside a multi-row multi-column table already detected on the page.
+        if f.has_fig_cap or f.has_raster or f.has_curves_1 or getattr(f, "has_colored_bars", False):
+            return None
+        inside_tab = any(
+            (t.rect & rect).get_area() >= 0.80 * rect_area
+            and t.row_count >= 2
+            and t.col_count >= 2
+            and not _is_dense_heatmap_not_table(t, word_count)
+            for t in ctx.get_page_tables()
+        )
+        if inside_tab:
+            return FilterDecision(False, "reject:pymupdf_table", soft_reject=True)
+        return None
     matched_tab = any(
         (t.rect & rect).get_area() > 0.45 * rect_area
         and t.row_count >= 2
@@ -515,6 +530,55 @@ def _reject_pymupdf_table(f: _ClusterFeatures) -> FilterDecision | None:
         )
     if matched_tab:
         return FilterDecision(False, "reject:pymupdf_table", soft_reject=True)
+    return None
+
+
+def _reject_table_column_slice(f: _ClusterFeatures) -> FilterDecision | None:
+    """Uncaptioned, curve/bar/raster-free single column slice of an open-sided horizontal-ruled table.
+
+    HWP/Word/InDesign tables often shade only the first column or draw checkboxes in one column while
+    leaving outer left/right borders open (only horizontal row rules span the full table width). Those
+    isolated shaded/ruled columns fail `find_tables` under pdfplumber yet sit flush against 2+ wide
+    horizontal table rules extending far into the adjacent text column.
+    """
+    if f.has_raster or f.has_fig_cap or f.has_curves_1 or getattr(f, "has_colored_bars", False):
+        return None
+    rect, ctx = f.rect, f.ctx
+    crossing_ys: list[float] = []
+    ext_x0, ext_x1 = rect.x0, rect.x1
+    for rl in ctx.separator_rules:
+        if rl.height > 4.0:
+            continue
+        if not (rect.y0 - 4.0 <= rl.y0 <= rect.y1 + 4.0):
+            continue
+        # Manual X overlap so zero-height rules (y0 == y1) are never dropped by Rect.intersects.
+        if max(rl.x0, rect.x0 - 4.0) > min(rl.x1, rect.x1 + 4.0):
+            continue
+        extends_right = rl.x1 - rect.x1 >= 100.0
+        extends_left = rect.x0 - rl.x0 >= 100.0
+        if not (extends_right or extends_left):
+            continue
+        if all(abs(rl.y0 - y) >= 10.0 for y in crossing_ys):
+            crossing_ys.append(rl.y0)
+        ext_x0 = min(ext_x0, rl.x0)
+        ext_x1 = max(ext_x1, rl.x1)
+    if len(crossing_ys) < 2:
+        return None
+    # Confirm there is real adjacent-column text inside the extended horizontal-rule span outside `rect`.
+    adj_words = 0
+    for tb in ctx.text_blocks:
+        if tb.kind != "text":
+            continue
+        tr = tb.rect
+        if tr.y1 < min(crossing_ys) - 2.0 or tr.y0 > max(crossing_ys) + 2.0:
+            continue
+        if tr.x1 <= ext_x0 - 2.0 or tr.x0 >= ext_x1 + 2.0:
+            continue
+        if (tr & rect).get_area() >= 0.5 * max(1.0, tr.get_area()):
+            continue
+        adj_words += tb.word_count
+    if adj_words >= 8:
+        return FilterDecision(False, "reject:table_column_slice", soft_reject=True)
     return None
 
 
@@ -593,6 +657,18 @@ def _reject_hairline_table_grid(f: _ClusterFeatures) -> FilterDecision | None:
         return None
     h_rules = sum(1 for x in inside_rects if x.height <= 3.0 and x.width >= 0.4 * rect.width)
     v_rules = sum(1 for x in inside_rects if x.width <= 3.0 and x.height >= 0.4 * rect.height)
+    # LaTeX/booktabs simple cross tables (`{c|cc}`) draw one horizontal header rule and one vertical column
+    # divider (sometimes split into per-row segments sharing the same x). Zero fills, zero curves, <= 6 strokes.
+    is_simple_cross_table = False
+    if word_count >= 5 and h_rules >= 1 and not f.has_curves_1 and len(inside_rects) <= 6 and all(
+        dr.get("fill") is None and min(dr["rect"].width, dr["rect"].height) <= 1.5 for dr in f.inside_drawings
+    ):
+        v_segs = [x for x in inside_rects if x.width <= 1.5 and x.height >= 8.0]
+        if v_segs:
+            xs_v = [0.5 * (x.x0 + x.x1) for x in v_segs]
+            v_span = max(x.y1 for x in v_segs) - min(x.y0 for x in v_segs)
+            if (max(xs_v) - min(xs_v)) <= 2.0 and v_span >= 0.80 * rect.height:
+                is_simple_cross_table = True
     if (
         (word_count >= 6 and h_rules >= 2 and v_rules >= 1)
         or (h_rules >= 3 and v_rules >= 2)
@@ -600,9 +676,13 @@ def _reject_hairline_table_grid(f: _ClusterFeatures) -> FilterDecision | None:
             h_rules >= 2
             and v_rules >= 2
             and not f.has_curves_1
-            and all(dr.get("fill") is None for dr in f.inside_drawings)
+            and (
+                all(dr.get("fill") is None for dr in f.inside_drawings)
+                or all(min(x.width, x.height) <= 1.5 for x in inside_rects)
+            )
         )
         or (word_count >= 10 and h_rules >= 2 and not f.has_curves_1)
+        or is_simple_cross_table
     ):
         return FilterDecision(False, "reject:hairline_table_grid")
     return None
@@ -662,6 +742,7 @@ _VECTOR_CLUSTER_RULES = (
     _reject_uncaptioned_high_words,
     _reject_table_caption,
     _reject_pymupdf_table,
+    _reject_table_column_slice,
     _reject_prose_box,
     _reject_trivial_shape,
     _reject_tall_narrow_column,

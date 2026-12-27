@@ -2005,9 +2005,12 @@ class Page:
                 pr = self.rect
                 dx, dy = self._crop_offset(pp)
                 if dx != 0.0 or dy != 0.0:
+                    # Intersect manually: Rect.is_empty treats zero-width/height straight rules as empty,
+                    # so `(r & pr).is_empty` would silently drop every axis-aligned chart axis and table border.
                     clipped_entries = [
                         (dr, cl) for dr, cl in clipped_entries
-                        if not (Rect(dr["rect"]) & pr).is_empty
+                        if max(dr["rect"].x0, pr.x0) <= min(dr["rect"].x1, pr.x1)
+                        and max(dr["rect"].y0, pr.y0) <= min(dr["rect"].y1, pr.y1)
                     ]
                 self._drawings_cache = clipped_entries
             else:

@@ -666,11 +666,10 @@ def _attach_glyph_images(
 def _drop_page_edge_tabs(
     rects: list[pymupdf.Rect], ctx: PageContext, cfg: DetectorConfig = DEFAULT_CONFIG
 ) -> list[pymupdf.Rect]:
-    """Drop boxes that bleed off the top or bottom page edge and stay inside that edge band.
+    """Drop boxes that bleed off page edges as running headers, page-number tabs, or chapter thumb-index tabs.
 
-    These are page-number or chapter tabs (a coloured block holding the folio). Run before caption linking: a
-    caption set just below such a tab would otherwise claim it as "below" and the real figure beside the
-    caption would lose it.
+    Runs before caption linking so an edge tab or running-header banner cannot steal the caption belonging
+    to a real figure sitting right beside or below it.
     """
     pr = ctx.page_rect
     band = cfg.edge_tab_band_frac * ctx.ph
@@ -681,6 +680,61 @@ def _drop_page_edge_tabs(
         if top_tab or bottom_tab:
             ctx.log(f"edge_tab:drop {r}")
             continue
+        # Full-bleed top running-header banner (slightly taller than 10% band, e.g. 10-12% with a corner motif
+        # and short running-header text like "健康照護 04"): drop before caption linking so it cannot claim
+        # a chart caption placed right below it.
+        if (
+            r.y0 <= pr.y0 + 2.0
+            and r.width >= 0.95 * ctx.pw
+            and r.height <= 0.12 * ctx.ph
+            and not any((r & fc.rect).get_area() >= 0.5 * max(1.0, fc.rect.get_area()) for fc in ctx.fig_captions)
+        ):
+            in_words = sum(
+                tb.word_count
+                for tb in ctx.text_blocks
+                if (r & tb.rect).get_area() >= 0.5 * max(1.0, tb.rect.get_area())
+            )
+            if in_words <= 6:
+                ctx.log(f"edge_tab:drop top_running_header {r}")
+                continue
+        # Left/right vertical margin rail or chapter thumb-index tab (common in CJK white papers/reports).
+        at_side_edge = r.x0 <= pr.x0 + 4.0 or r.x1 >= pr.x1 - 4.0
+        if at_side_edge:
+            is_vertical_rail = (
+                (r.width <= 0.18 * ctx.pw and r.height >= 0.40 * ctx.ph)
+                or (r.width <= 0.08 * ctx.pw and r.height >= 0.15 * ctx.ph)
+            )
+            if is_vertical_rail:
+                ctx.log(f"edge_tab:drop vertical_side_rail {r}")
+                continue
+            if r.width <= 0.28 * ctx.pw and r.height <= 0.30 * ctx.ph:
+                # Inspect words sitting in the outer 48 pt page-edge strip of `r` (handles vertical chapter tabs
+                # like "第\n2\n章", "第\n3\n部", "제\n1\n편" whether split into 1-char blocks or merged into a column).
+                edge_strip = (
+                    pymupdf.Rect(pr.x0, r.y0 - 2.0, min(r.x1, pr.x0 + 48.0), r.y1 + 2.0)
+                    if r.x0 <= pr.x0 + 4.0
+                    else pymupdf.Rect(max(r.x0, pr.x1 - 48.0), r.y0 - 2.0, pr.x1, r.y1 + 2.0)
+                )
+                edge_ws = sorted(
+                    (w for w in ctx.words if edge_strip.intersects(pymupdf.Rect(w[:4]))),
+                    key=lambda w: (round(w[1], 1), round(w[0], 1)),
+                )
+                edge_joined = "".join(str(w[4]) for w in edge_ws)
+                edge_spaced = " ".join(str(w[4]) for w in edge_ws)
+                has_edge_heading = bool(
+                    edge_joined
+                    and (
+                        ctx.profile.section_heading_rx.match(edge_joined)
+                        or ctx.profile.section_heading_rx.match(edge_spaced)
+                        or any(
+                            ctx.profile.section_heading_rx.match(edge_joined[i:])
+                            for i in range(1, min(len(edge_joined), 24))
+                        )
+                    )
+                )
+                if has_edge_heading:
+                    ctx.log(f"edge_tab:drop side_chapter_tab {r}")
+                    continue
         kept.append(r)
     return kept
 

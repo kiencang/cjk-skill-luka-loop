@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -45,6 +47,9 @@ class TestLanguageProfileIsolation(unittest.TestCase):
         self.assertEqual(_classify_text_block("図1 モデル構造", ZH_PROFILE), "text")
         self.assertEqual(_classify_text_block("그림 1 연구 모형", ZH_PROFILE), "text")
         self.assertEqual(_classify_text_block("图1-a）。3024 个仓储平台来自84 个国家", ZH_PROFILE), "text")
+        self.assertEqual(_classify_text_block("图11\u20116 展示了数组插入元素的操作流程。", ZH_PROFILE), "text")
+        self.assertEqual(_classify_text_block("图11\u20116 单次插入操作", ZH_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("図11\u20102に結果を示す。", JA_PROFILE), "text")
 
         # Japanese profile accepts JA + EN, rejects parenthesized subpanel inline prose, ignores KO & Simplified 图.
         self.assertEqual(_classify_text_block("図表Ⅰ-1-2-1 パラメータ数の推移", JA_PROFILE), "fig_caption")
@@ -194,6 +199,105 @@ class TestGeometricBackdropBannerAndProfiles(unittest.TestCase):
         doc.close()
         self.assertEqual(len(candidates), 1)
         self.assertLessEqual(candidates[0].rect.y1, 290.0, f"absorbed external badge below frame: {candidates[0].rect}")
+
+    def test_top_running_header_banner_does_not_steal_caption_from_chart_below(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        header_png = self._png_bytes(595, 90, (225, 240, 215))
+        page.insert_image(pymupdf.Rect(0, 0, 595, 90), stream=header_png, keep_proportion=False)
+        page.insert_text((520, 62), "健康照護 04", fontname="china-t", fontsize=10)
+        page.insert_text((88, 120), "圖4-4 歷年各科醫師人數", fontname="china-t", fontsize=10)
+        shape = page.new_shape()
+        for i in range(6):
+            shape.draw_rect(pymupdf.Rect(110 + i * 55, 260 - i * 18, 138 + i * 55, 315))
+        shape.draw_line((95, 315), (460, 315))
+        shape.draw_line((95, 315), (95, 160))
+        shape.finish(color=(0, 0, 0), fill=(0.35, 0.65, 0.35))
+        shape.commit()
+        ctx, candidates, _ = _run_page_pipeline(page, profile=ZH_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1, [c.rect for c in candidates])
+        self.assertGreater(candidates[0].rect.y0, 140.0)
+        self.assertIsNotNone(candidates[0].caption_idx)
+        self.assertIn("圖4-4", ctx.fig_captions[candidates[0].caption_idx].text)
+
+    def test_vertical_side_chapter_rail_and_multiline_section_box_are_skipped(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        # Right-edge vertical thumb-index rail (flush at x1=pw, width=72pt, height=620pt).
+        rail_png = self._png_bytes(72, 620, (120, 175, 110))
+        page.insert_image(pymupdf.Rect(523, 60, 595, 680), stream=rail_png, keep_proportion=False)
+        # Left-edge chapter tab ("第\n3\n部", flush at x0=0).
+        tab_png = self._png_bytes(130, 70, (150, 150, 150))
+        page.insert_image(pymupdf.Rect(0, 345, 130, 415), stream=tab_png, keep_proportion=False)
+        page.insert_text((14, 368), "第", fontname="japan", fontsize=11)
+        page.insert_text((14, 384), "3", fontname="japan", fontsize=11)
+        page.insert_text((14, 400), "部", fontname="japan", fontsize=11)
+        # Multi-line colored section-heading banner box (h=64pt >= min_raster_dim), separated from right rail.
+        sec_png = self._png_bytes(245, 64, (220, 40, 120))
+        page.insert_image(pymupdf.Rect(255, 290, 500, 354), stream=sec_png, keep_proportion=False)
+        page.insert_text((265, 310), "第3節", fontname="japan", fontsize=10, color=(1, 1, 1))
+        page.insert_text((265, 328), "カーボンニュートラル実現に向けた", fontname="japan", fontsize=11, color=(1, 1, 1))
+        page.insert_text((265, 344), "次世代エネルギー革新技術の動向", fontname="japan", fontsize=11, color=(1, 1, 1))
+        _ctx, candidates, _ = _run_page_pipeline(page, profile=JA_PROFILE)
+        doc.close()
+        self.assertEqual(candidates, [])
+
+    def test_isolated_table_column_slice_and_cross_table_are_rejected(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=556, height=754)
+        # Open-sided horizontal-ruled table: 4 gray shaded cells in col 1 (x=74..130) + horizontal rules
+        # spanning x=74..482 + prose bullets in col 2 (x=140..475).
+        for row in range(4):
+            y0 = 130 + row * 38
+            page.draw_rect(pymupdf.Rect(74, y0, 130, y0 + 38), color=None, fill=(0.9, 0.9, 0.9))
+            page.insert_text((80, y0 + 22), f"Row{row + 1}", fontsize=9)
+            page.insert_text(
+                (142, y0 + 22),
+                f"Detailed policy description bullet item number {row + 1} for table row",
+                fontsize=9,
+            )
+        for row in range(5):
+            y = 130 + row * 38
+            page.draw_line((74, y), (482, y), color=(0, 0, 0), width=0.6)
+        # Simple 2-line LaTeX cross table (`{c|cc}`) at y=600..650.
+        page.draw_line((232, 617), (336, 617), color=(0, 0, 0), width=0.5)
+        page.draw_line((263, 600), (263, 617), color=(0, 0, 0), width=0.5)
+        page.draw_line((263, 617), (263, 634), color=(0, 0, 0), width=0.5)
+        page.draw_line((263, 634), (263, 650), color=(0, 0, 0), width=0.5)
+        page.insert_text((268, 612), "Count  Share", fontsize=9)
+        page.insert_text((238, 629), "Male   30  71%", fontsize=9)
+        page.insert_text((238, 646), "Female 12  29%", fontsize=9)
+        _ctx, candidates, _ = _run_page_pipeline(page, profile=KO_PROFILE)
+        doc.close()
+        self.assertEqual(candidates, [])
+
+    def test_compat_preserves_axis_aligned_straight_lines_with_cropbox_inset(self) -> None:
+        if not all(importlib.util.find_spec(m) is not None for m in ("pypdf", "pdfplumber")):
+            self.skipTest("pypdf/pdfplumber not installed")
+        import _pymupdf_compat as compat
+
+        with tempfile.TemporaryDirectory() as td:
+            pdf_path = Path(td) / "cropped_axes.pdf"
+            doc = pymupdf.open()
+            page = doc.new_page(width=612, height=792)
+            # Non-zero CropBox inset triggers the dx/dy page-bounds filter in `_pymupdf_compat.get_drawings()`.
+            page.set_cropbox(pymupdf.Rect(18, 18, 594, 774))
+            # Vertical Y-axis (x0 == x1) and horizontal X-axis (y0 == y1) inside the visible CropBox.
+            page.draw_line((120, 140), (120, 280), color=(0, 0, 0), width=0.4)
+            page.draw_line((120, 280), (340, 280), color=(0, 0, 0), width=0.4)
+            doc.save(str(pdf_path))
+            doc.close()
+
+            cdoc = compat.open(str(pdf_path))
+            try:
+                drawings = cdoc[0].get_drawings()
+            finally:
+                cdoc.close()
+            v_axes = [dr for dr in drawings if dr["rect"].width == 0.0 and dr["rect"].height >= 120.0]
+            h_axes = [dr for dr in drawings if dr["rect"].height == 0.0 and dr["rect"].width >= 200.0]
+            self.assertEqual(len(v_axes), 1, f"vertical axis dropped: {drawings}")
+            self.assertEqual(len(h_axes), 1, f"horizontal axis dropped: {drawings}")
 
 
 if __name__ == "__main__":

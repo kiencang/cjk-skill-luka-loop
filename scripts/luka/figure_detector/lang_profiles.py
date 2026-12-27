@@ -92,14 +92,14 @@ def _wrap_optional_brackets(body: str) -> str:
     return rf"^(?:{'|'.join(alts)})"
 
 
-_CJK_NUM_SEQ = r"[0-9０-９]+(?:\s*[.\-．－–—−·・][0-9０-９]+)*[a-zA-Z]?"
-_CJK_ALPHA_NUM = rf"[A-Z][.\-．－–—−]?{_CJK_NUM_SEQ}"
+_CJK_NUM_SEQ = r"[0-9０-９]+(?:\s*[.\-‐‑．－–—−·・][0-9０-９]+)*[a-zA-Z]?"
+_CJK_ALPHA_NUM = rf"[A-Z][.\-‐‑．－–—−]?{_CJK_NUM_SEQ}"
 _CJK_ROMAN_NUM = (
     r"(?:[Ⅰ-Ⅻⅰ-ⅻ]+|(?:(?i:x?i{1,3}|x?iv|x?vi{0,3}|ix|x))(?![A-Za-z]))"
-    rf"(?:\s*[.\-．－–—−·・]\s*{_CJK_NUM_SEQ})?"
+    rf"(?:\s*[.\-‐‑．－–—−·・]\s*{_CJK_NUM_SEQ})?"
 )
 _CJK_CAPTION_ID = (
-    rf"(?:\s*[\-－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
+    rf"(?:\s*[\-‐‑－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
     r"|\s*[一二三四五六七八九十百〇]+"
     r"|\s*[（(]\s*(?:[0-9０-９]+|[一二三四五六七八九十]+)\s*[）)])"
     r"(?![0-9０-９])"
@@ -107,7 +107,7 @@ _CJK_CAPTION_ID = (
 # Optional inline subpanel suffix immediately following a figure number: "(a)", " (b)", "-a", "(2)(3)"
 _OPT_SUBPANEL_REF = (
     r"(?:\s*[（(]\s*(?:[a-zA-Z]|[0-9０-９]{1,2}|[一二三四五六七八九十])\s*[）)]){0,2}"
-    r"(?:[\-－–—−][a-zA-Z])?"
+    r"(?:[\-‐‑－–—−][a-zA-Z])?"
 )
 
 # ---------------------------------------------------------------------------
@@ -189,7 +189,7 @@ _JA_EN_PROSE_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 _KO_CAPTION_ID = (
-    rf"\s*[\-－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
+    rf"\s*[\-‐‑－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
     r"(?![0-9０-９])"
 )
 _KO_ONLY_FIG_RE = re.compile(_wrap_optional_brackets(rf"(?:그림|도표|사진|부도){_KO_CAPTION_ID}"))
