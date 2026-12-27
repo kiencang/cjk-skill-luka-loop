@@ -38,10 +38,11 @@ from .constants import (
     _parse_bare_roman_part,
     _strip_role_ornaments,
 )
+from .lang_keywords import join_cjk_patterns
 
 _NUMBERED_L2_CH_RE = re.compile(
     r"^(?:(?:chapter|ch\.?|section|sec\.?)\s+)?\d+(?:[.:]\s*|\s+)\S|"
-    r"^(?:第\s*[0-9０-９一二三四五六七八九十]+\s*章|제\s*[0-9０-９]+\s*장|[Ⅰ-Ⅹ]+(?:\.|\s)\s*\S|[A-Z]\d+\s+\S)",
+    rf"^(?:{join_cjk_patterns('l2_numbered_chapter_patterns')}|[Ⅰ-Ⅹ]+(?:\.|\s)\s*\S|[A-Z]\d+\s+\S)",
     re.IGNORECASE,
 )
 

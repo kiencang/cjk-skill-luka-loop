@@ -30,6 +30,7 @@ from .constants import (
     _page_rotation_matrix,
     _roman_to_int,
 )
+from .lang_keywords import collect_cjk_keywords
 
 def _detect_scanned_pdf(doc: Any) -> tuple[bool, dict[str, Any]]:
     """Sample pages across the book to detect scanned/image-only PDFs early."""
@@ -426,8 +427,9 @@ def _detect_fallback_headings(features: list[dict[str, Any]], body_size: float, 
     return found
 
 
-_CJK_REFS_KEYWORDS = ("参考文献", "參考文獻", "参考书目", "參考書目", "引用文献", "引用文獻", "참고문헌", "참고 문헌")
-_TRAILING_BM_KEYWORDS = ("bibliography", "works cited", "references", "index", "索引", "색인", "찾아보기", *_CJK_REFS_KEYWORDS)
+_CJK_REFS_KEYWORDS = collect_cjk_keywords("plain_refs_keywords")
+_CJK_INDEX_KEYWORDS = collect_cjk_keywords("plain_index_keywords")
+_TRAILING_BM_KEYWORDS = ("bibliography", "works cited", "references", "index", *_CJK_INDEX_KEYWORDS, *_CJK_REFS_KEYWORDS)
 _TRAILING_REFS_KEYWORDS = ("bibliography", "works cited", "references", *_CJK_REFS_KEYWORDS)
 
 

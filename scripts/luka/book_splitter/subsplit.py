@@ -19,14 +19,13 @@ from .constants import (
     _page_get_text_dict,
     _page_rotation_matrix,
 )
+from .lang_keywords import join_cjk_patterns
 
 _SUBSPLIT_HEADING_TEXT_RE = re.compile(rf"[A-Za-zÀ-Ỹ]{{3,}}|[{CJK_FILENAME_CHARS}]{{2,}}")
 _SUBSPLIT_STRUCT_BOLD_RE = re.compile(
     r"^(?:§\s*\d+|(?:section|sec\.|article|art\.|doc(?:ument)?|no\.)\s+\d+|\d+[.)]\s+\S|\d+\.\d+\b|"
-    r"第\s*[0-9０-９一二三四五六七八九十]+\s*(?:章|節|节|部|編|编|篇)|"
-    r"제\s*[0-9０-９]+\s*(?:장|절|부|편)|"
-    r"[Ⅰ-Ⅹ]+(?:\.|\s)\s*\S|"
-    r"[\[\(【〈《]?\s*(?:부록|付録|附录)\s*[\-－–—0-9A-Z])",
+    rf"{join_cjk_patterns('subsplit_struct_patterns')}|"
+    r"[Ⅰ-Ⅹ]+(?:\.|\s)\s*\S)",
     re.IGNORECASE,
 )
 
