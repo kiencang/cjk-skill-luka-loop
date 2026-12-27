@@ -202,7 +202,7 @@ Nếu muốn xóa Skill, bạn vào mục `Tùy chỉnh` > `Kỹ năng` và xóa
 Phiên bản của Skill ghi trong tệp `version.txt` nằm ngay trong gói tải về; các thay đổi của từng phiên bản xem ở [CHANGELOG.md trên GitHub](https://github.com/kiencang/cjk-skill-luka-loop/blob/main/CHANGELOG.md).
 
 ## Nguồn gốc
-`cjk-skill-luka-loop` là bản dịch Trung–Nhật–Hàn (CJK) của [skill-luka-loop](https://github.com/kiencang/skill-luka-loop), vốn là bản chuyển sang Gemini Task của [Luka-Loop](https://github.com/kiencang/Luka-Loop); các dự án dùng chung bộ tách hình và quy trình dịch. Bộ tách hình và bộ chia sách ở đây được bổ sung để nhận chú thích hình, bảng, mục lục và tên tệp tiếng Trung (`图1`, `表1`…), tiếng Nhật (`図1`, `第1-1-1図`, `（図1）`…) và tiếng Hàn (`<그림 1>`, `[그림 3-1]`, `<표 2-1>`…).
+`cjk-skill-luka-loop` là bản dịch Trung–Nhật–Hàn (CJK) của [skill-luka-loop](https://github.com/kiencang/skill-luka-loop), vốn là bản chuyển sang Gemini Task của [Luka-Loop](https://github.com/kiencang/Luka-Loop). Các dự án dùng chung lõi hình học và quy trình dịch; riêng `cjk-skill-luka-loop` bổ sung các hồ sơ ngôn ngữ riêng cho bộ tách hình và nhóm từ khóa riêng cho bộ chia sách, được tinh chỉnh theo tài liệu thực tế tiếng Trung (`图1`, `圖3-2`, `表1`…), tiếng Nhật (`図1`, `第1-(1)-6図`, `図表Ⅰ-1`…) và tiếng Hàn (`<그림 1>`, `[그림 3-1]`, `그림 부록 1-나-9`, `<표 2-1>`…).
 
 ## Tuyên bố từ chối trách nhiệm
 Công cụ này có thể được sử dụng cho mục đích nghiên cứu và học tập cá nhân.
@@ -222,9 +222,19 @@ Nếu tài liệu gốc của bạn đã có bản dịch tiếng Việt, hãy l
 <summary><b>Về bộ tách hình</b></summary>
 <br>
 
-Công cụ dùng PyMuPDF trước, vì đó là thư viện gốc bên Luka-Loop và đã được tối ưu để tách hình chính xác. Nếu máy ảo không cài được PyMuPDF, công cụ tự chuyển sang **bộ dự phòng** (pypdf + pdfplumber + Pillow + pdftoppm) mà bạn không phải làm gì thêm.
+Công cụ dùng PyMuPDF trước, vì đó là thư viện gốc bên Luka-Loop. Nếu máy ảo không cài được PyMuPDF (trường hợp thường gặp trên Gemini Task), công cụ tự chuyển sang **bộ dự phòng** (pypdf + pdfplumber + Pillow + pdftoppm) mà bạn không phải làm gì thêm.
 
-Hai bộ dùng chung một mã tách hình. Số liệu dưới đây đo ở bản Anh–Việt trên 4.236 trang bài báo khoa học của bộ dữ liệu DocLayNet (1.702 hình có nhãn), bộ dự phòng **không kém** PyMuPDF, nhưng **chậm hơn khoảng 5 lần** (tuy nhiên việc chậm hơn này KHÔNG gây chờ đợi lâu thêm đáng kể về mặt giá trị tuyệt đối, với 30 hình trong tài liệu, bạn chỉ phải chờ thêm khoảng 15 giây):
+Bộ tách hình của `cjk-skill-luka-loop` được tổ chức theo **hai lớp**:
+
+- **Lớp lõi hình học dùng chung** *(kế thừa từ bản Anh–Việt `skill-luka-loop`)*: giữ lại hầu hết các quy tắc xử lý hình học không phụ thuộc ngôn ngữ — gom cụm hình vẽ vector và ảnh bitmap, tách biểu đồ khỏi bảng dữ liệu, cắt lề trắng, ghép các tiểu hình cùng khung, loại tiêu đề chạy/logo lặp lại ở đầu–chân trang, và tự chuyển trang quá dày nét vẽ sang chế độ chụp trang cắt tay để không bị treo.
+- **Lớp hồ sơ riêng cho từng ngôn ngữ Trung – Nhật – Hàn**: dựa trên đặc thù trình bày của sách, báo cáo và sách trắng thực tế, bộ tách hình tự chọn đúng một trong 3 hồ sơ cô lập (`zh`, `ja`, `ko`, hoặc chế độ tự động cho bản scan/đa ngữ) để tinh chỉnh mà không gây ảnh hưởng chéo:
+  - hiệu chuẩn cách đếm mật độ chữ cho văn bản không khoảng trắng (chữ Hán, Kana) và tiếng Hàn (Hangul), giúp nhận đúng nhãn trục biểu đồ mà không hút nhầm thân bài;
+  - nhận diện đa dạng kiểu chú thích hình/bảng và lọc trích dẫn hình trong văn xuôi của từng ngôn ngữ (như `图`/`圖`, `第1-(1)-6図`/`図表`/`資料 特-16`/`【第261-3-1】`, `그림 부록 1-나-9`…);
+  - xử lý các mẫu dàn trang phổ biến ở tài liệu Đông Á như lọc bảng thuần gắn nhãn `図表`, lọc thẻ tai chương dọc và hộp tiêu đề mục lục, giữ trọn biểu đồ thanh có in số liệu trên thanh, và khử ký tự giả-in-đậm (faux-bold) ở bộ dự phòng.
+
+Hai bộ (PyMuPDF và bộ dự phòng) dùng chung toàn bộ mã tách hình trên. Hiện chưa có bộ chuẩn gán nhãn công khai cỡ lớn riêng cho tài liệu CJK như DocLayNet; ở bản này, bộ tách hình được tinh chỉnh và kiểm chứng bằng đối chiếu tự động giữa hai bộ kết hợp soi mắt trực tiếp hàng trăm hình trích từ kho sách và báo cáo thực tế của cả 3 ngôn ngữ Trung – Nhật – Hàn.
+
+Để tham khảo mức độ tương đương giữa **PyMuPDF** và **bộ dự phòng** trên lớp lõi hình học dùng chung, dưới đây là số liệu đo ở bản Anh–Việt trên 4.236 trang bài báo khoa học DocLayNet (1.702 hình có nhãn): bộ dự phòng **không kém** PyMuPDF nhưng **chậm hơn khoảng 5 lần** (với tài liệu khoảng 30 hình, tổng thời gian chờ chỉ tăng thêm cỡ 15 giây):
 
 | | PyMuPDF | Bộ dự phòng |
 |---|---|---|
@@ -234,9 +244,7 @@ Hai bộ dùng chung một mã tách hình. Số liệu dưới đây đo ở b�
 
 *Trang có lỗi nặng*: trang có ít nhất một hình bị cắt mất nhiều, bị bỏ sót, dính chữ ngoài hình hoặc bị gộp sai với hình khác.
 
-Bảng trên đo riêng bước tách hình tự động. Trong quá trình dịch, Agent còn mở xem từng hình đã tách và đối chiếu với trang gốc; nếu thấy hình bị sót hoặc cắt hỏng rõ ràng (thiếu một phần hình, mất nhãn trục, dính chữ ngoài hình), Agent tự cắt lại từ ảnh trang. Vì vậy lỗi trong bản dịch cuối thường ít hơn con số trong bảng.
-
-Với những trang có biểu đồ cực dày nét vẽ, bộ dự phòng không tự tách mà để Agent chụp trang rồi tự cắt hình, nên không bị treo. Chi tiết theo từng tập dữ liệu xem ở [báo cáo chất lượng](https://github.com/kiencang/skill-luka-loop/blob/main/dev/quality.md) của bản Anh–Việt.
+Các bước trên chỉ là tách hình tự động ban đầu. Trong quá trình dịch, Agent còn mở xem từng ảnh đã tách và đối chiếu với trang gốc; nếu thấy hình bị sót hoặc cắt thiếu nhãn trục, Agent tự cắt lại từ ảnh trang trước khi đóng gói bản dịch cuối. Chi tiết đo đạc lớp lõi theo từng tập dữ liệu xem ở [báo cáo chất lượng](https://github.com/kiencang/skill-luka-loop/blob/main/dev/quality.md) của bản Anh–Việt.
 
 </details>
 
