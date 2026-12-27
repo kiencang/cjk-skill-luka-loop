@@ -68,6 +68,8 @@ class TestRuleTable(unittest.TestCase):
                 "_reject_table_column_slice",
                 "_reject_prose_box",
                 "_reject_trivial_shape",
+                "_reject_hollow_single_box",
+                "_reject_section_heading_banner",
                 "_reject_tall_narrow_column",
                 "_reject_ui_text_card",
                 "_reject_financial_numeric_table",
@@ -211,6 +213,66 @@ class TestIndividualRules(unittest.TestCase):
         self.assertEqual(_reason(vec._reject_outlined_glyph_confetti(f)), "reject:outlined_glyph_confetti")
         stroked = [{"rect": g, "color": (0, 0, 0), "fill": None} for g in glyphs]
         self.assertIsNone(vec._reject_outlined_glyph_confetti(_features(r, inside_rects=glyphs, inside_drawings=stroked)))
+
+    def test_hollow_single_box(self) -> None:
+        r = pymupdf.Rect(65, 160, 180, 248)
+        # Single shaded table cell emitted as 1 fill + 4 perimeter strokes.
+        cell_drawings = [
+            {"rect": pymupdf.Rect(65.2, 160, 179.8, 248), "color": None, "fill": (0.9, 0.9, 0.9), "items": [("re", pymupdf.Rect(65.2, 160, 179.8, 248), -1)]},
+            {"rect": pymupdf.Rect(65, 160, 65, 248), "color": (0.4, 0.4, 0.4), "fill": None, "items": []},
+            {"rect": pymupdf.Rect(180, 160, 180, 248), "color": (0.4, 0.4, 0.4), "fill": None, "items": []},
+            {"rect": pymupdf.Rect(65, 160, 180, 160), "color": (0.4, 0.4, 0.4), "fill": None, "items": []},
+            {"rect": pymupdf.Rect(65, 248, 180, 248), "color": (0.4, 0.4, 0.4), "fill": None, "items": []},
+        ]
+        f = _features(r, inside_rects=[d["rect"] for d in cell_drawings], inside_drawings=cell_drawings)
+        self.assertEqual(_reason(vec._reject_hollow_single_box(f)), "reject:hollow_single_box")
+        # Adding an interior bar/node box disqualifies hollow_single_box (real chart or diagram).
+        with_inner = cell_drawings + [
+            {"rect": pymupdf.Rect(90, 185, 150, 205), "color": None, "fill": (0.2, 0.5, 0.8), "items": [("re", pymupdf.Rect(90, 185, 150, 205), -1)]},
+        ]
+        self.assertIsNone(
+            vec._reject_hollow_single_box(
+                _features(r, inside_rects=[d["rect"] for d in with_inner], inside_drawings=with_inner)
+            )
+        )
+        # Captioned or curved boxes are never rejected.
+        self.assertIsNone(
+            vec._reject_hollow_single_box(_features(r, inside_drawings=cell_drawings, has_fig_cap=True))
+        )
+        self.assertIsNone(
+            vec._reject_hollow_single_box(_features(r, inside_drawings=cell_drawings, has_curves_1=True))
+        )
+
+    def test_find_bar_series_indices_protects_bars_not_tables(self) -> None:
+        # Pattern A: 5 aligned horizontal bars with varying widths -> all 5 protected.
+        bars = [
+            {"rect": pymupdf.Rect(150, 100 + i * 20, 150 + w, 114 + i * 20), "color": None, "fill": (0.7, 0.85, 0.98)}
+            for i, w in enumerate((260, 190, 120, 65, 30))
+        ]
+        self.assertEqual(vec._find_bar_series_indices(bars, pw=595.0), {0, 1, 2, 3, 4})
+
+        # Uniform-width zebra table rows -> NOT protected.
+        zebra = [
+            {"rect": pymupdf.Rect(80, 100 + i * 20, 480, 114 + i * 20), "color": None, "fill": (0.9, 0.9, 0.9)}
+            for i in range(5)
+        ]
+        self.assertEqual(vec._find_bar_series_indices(zebra, pw=595.0), set())
+
+        # Pattern B: 4 stacked horizontal bar rows with varying internal split Xs -> all protected.
+        stacked = []
+        for i, split_x in enumerate((195, 230, 265, 210)):
+            y0, y1 = 200 + i * 24, 216 + i * 24
+            stacked.append({"rect": pymupdf.Rect(160, y0, split_x, y1), "color": None, "fill": (0.3, 0.5, 0.7)})
+            stacked.append({"rect": pymupdf.Rect(split_x, y0, 410, y1), "color": None, "fill": (0.7, 0.8, 0.9)})
+        self.assertEqual(vec._find_bar_series_indices(stacked, pw=595.0), set(range(8)))
+
+        # Multi-column shaded table with IDENTICAL split X on every row -> NOT protected.
+        fixed_cols = []
+        for i in range(4):
+            y0, y1 = 200 + i * 24, 216 + i * 24
+            fixed_cols.append({"rect": pymupdf.Rect(160, y0, 240, y1), "color": None, "fill": (0.85, 0.85, 0.85)})
+            fixed_cols.append({"rect": pymupdf.Rect(240, y0, 410, y1), "color": None, "fill": (0.93, 0.93, 0.93)})
+        self.assertEqual(vec._find_bar_series_indices(fixed_cols, pw=595.0), set())
 
 
 if __name__ == "__main__":

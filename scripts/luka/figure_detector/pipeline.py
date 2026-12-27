@@ -172,7 +172,11 @@ def _expand_plot_axis_labels(
                     continue
 
                 expanded = cur | tr
-                if any(_rect_gap(expanded, cap.rect) < 3.0 for cap in all_captions):
+                if any(
+                    _rect_gap(tr, cap.rect) < 3.0
+                    or (_rect_gap(orig, cap.rect) >= 3.0 and _rect_gap(expanded, cap.rect) < 3.0)
+                    for cap in all_captions
+                ):
                     continue
                 if _newly_covers_main_text(ctx, (cur,), expanded) is not None:
                     continue
@@ -225,6 +229,26 @@ def _is_label_row(tb, cfg: DetectorConfig = DEFAULT_CONFIG, profile: LanguagePro
             for w in ws
         )
     )
+
+
+def _is_label_column(tb, ctx: PageContext) -> bool:
+    """A narrow vertical column of short Y-axis category labels or stacked tick numbers (e.g. 39 OECD country names).
+
+    Analogous to `_is_label_row`: PyMuPDF/pdfplumber groups a vertical stack of short category names into a single
+    tall multi-line block whose total word count exceeds `PARAGRAPH_MIN_WORDS`, which would otherwise look like prose
+    and prevent `_attach_adjacent_label_lines` from pulling in the Y-axis labels of horizontal bar charts.
+    """
+    if tb.rows < 3 or tb.rect.width > min(115.0, 0.22 * ctx.pw):
+        return False
+    raw_lines = [ln.strip() for ln in tb.text.splitlines() if ln.strip()]
+    if len(raw_lines) < 3:
+        return False
+    for ln in raw_lines:
+        if ln.endswith((".", "。", "!", "！", "?", "？", ";", "；", ",", "，", "、")):
+            return False
+        if len(ln.split()) > 5 or ctx.profile.count_words(ln) > 5:
+            return False
+    return True
 
 
 def _has_unmatched_closing_bracket(text: str) -> bool:
@@ -447,9 +471,9 @@ def _attach_adjacent_label_lines(
     swatches = _colored_legend_swatches(ctx)
     gutters = _column_gutters(ctx, [c.rect for c in candidates])
     captions = [tb.rect for tb in ctx.fig_captions + ctx.tab_captions]
-    # (rect, is a tick-value / short-label row): such a row is not prose when it sits within label_row_max_gap pt
+    # (rect, is a horizontal label row, is a vertical Y-axis label column): neither is prose next to a chart
     prose = [
-        (tb.rect, _is_label_row(tb, cfg, ctx.profile))
+        (tb.rect, _is_label_row(tb, cfg, ctx.profile), _is_label_column(tb, ctx))
         for tb in ctx.text_blocks
         if _is_paragraph(tb, axis_labels_ok=True)
     ]
@@ -510,7 +534,11 @@ def _attach_adjacent_label_lines(
                 if (orig.x0 - expanded.x0 > g or expanded.x1 - orig.x1 > g
                         or orig.y0 - expanded.y0 > g or expanded.y1 - orig.y1 > g):
                     continue
-                if any(expanded.intersects(c + (-2, -2, 2, 2)) for c in captions):
+                if any(
+                    lr.intersects(c + (-2, -2, 2, 2))
+                    or (not orig.intersects(c + (-2, -2, 2, 2)) and expanded.intersects(c + (-2, -2, 2, 2)))
+                    for c in captions
+                ):
                     continue
                 shrunk = [o + (1, 1, -1, -1) for o in others]
                 if any(expanded.intersects(o) for o in shrunk if not o.is_empty):
@@ -519,7 +547,8 @@ def _attach_adjacent_label_lines(
                     not orig.intersects(p)
                     and (expanded & p).get_area() >= 0.25 * max(1.0, p.get_area())
                     and not (row and _rect_gap(cur, p) <= cfg.label_row_max_gap)
-                    for p, row in prose
+                    and not (col and _rect_gap(cur, p) <= cfg.label_gap_left)
+                    for p, row, col in prose
                 ):
                     continue
                 if any((t + (-1, -1, 1, 1)).contains(lr) for t in tables()):
@@ -550,7 +579,11 @@ def _attach_adjacent_label_lines(
                     # cap at 2x label_max_growth (120 pt) so a straddling label is never sliced in half.
                     if orig.x0 - expanded.x0 > 2.0 * cfg.label_max_growth:
                         continue
-                    if any(expanded.intersects(c + (-2, -2, 2, 2)) for c in captions):
+                    if any(
+                        lr.intersects(c + (-2, -2, 2, 2))
+                        or (not orig.intersects(c + (-2, -2, 2, 2)) and expanded.intersects(c + (-2, -2, 2, 2)))
+                        for c in captions
+                    ):
                         continue
                     shrunk = [o + (1, 1, -1, -1) for o in others]
                     if any(expanded.intersects(o) for o in shrunk if not o.is_empty):
@@ -746,6 +779,108 @@ def _attach_glyph_images(
             cur = expanded
         if cur != orig:
             ctx.log(f"labels:glyph_images {orig} -> {cur}")
+            cand.rect = cur & ctx.page_rect
+
+
+def _attach_vector_glyph_ticks(
+    candidates: list[CandidateBox], ctx: PageContext, cfg: DetectorConfig, col_edges: Sequence[ColumnEdge] = ()
+) -> None:
+    """Take in axis tick labels drawn as tiny outlined vector glyph paths right outside a plot frame.
+
+    Some publishers convert chart axis text (e.g. X-axis years `109 110 111 112 113`) to tiny filled vector
+    paths (~3-8 pt tall). Because `cluster_drawings(final_filter=True)` discards clusters <= 5 pt tall and they
+    contain no text or raster images, neither text label expansion nor `_attach_glyph_images` sees them.
+    Requires a genuine aligned sequence of >= 4 tiny glyph paths spanning >= 15 pt along one plot edge (bottom,
+    left, or right) within 12 pt of the box, with <= 18 pt max growth and full caption/prose/table/column guards.
+    """
+    if not ctx.drawings:
+        return
+    tiny = [
+        dr["rect"]
+        for dr in ctx.drawings
+        if not dr["rect"].is_empty and 1.0 <= max(dr["rect"].width, dr["rect"].height) <= 10.0
+    ]
+    if len(tiny) < 4:
+        return
+    gap_max = 12.0
+    grow_cap = 18.0
+    gutters = _column_gutters(ctx, [c.rect for c in candidates])
+    captions = [tb.rect + (-2, -2, 2, 2) for tb in ctx.fig_captions + ctx.tab_captions]
+    blocked = [tb.rect for tb in ctx.text_blocks if _is_paragraph(tb, axis_labels_ok=True)]
+    table_cache: list[list[pymupdf.Rect]] = []
+
+    def tables() -> list[pymupdf.Rect]:
+        if not table_cache:
+            table_cache.append([t.rect for t in ctx.get_page_tables()])
+        return table_cache[0]
+
+    for idx, cand in enumerate(candidates):
+        if cand.source == "raster" and cand.caption_idx is None:
+            continue
+        orig = pymupdf.Rect(cand.rect)
+        cur = pymupdf.Rect(orig)
+        others = [c.rect + (1, 1, -1, -1) for j, c in enumerate(candidates) if j != idx]
+        side_bins: dict[str, list[pymupdf.Rect]] = {"bottom": [], "left": [], "right": []}
+        for r in tiny:
+            if orig.contains(r):
+                continue
+            if (
+                orig.y1 - 1.0 <= r.y0 <= orig.y1 + gap_max
+                and r.y1 <= orig.y1 + grow_cap
+                and orig.x0 - 12.0 <= r.x0
+                and r.x1 <= orig.x1 + 12.0
+            ):
+                side_bins["bottom"].append(r)
+            elif (
+                orig.x0 - grow_cap <= r.x0
+                and orig.x0 - gap_max <= r.x1 <= orig.x0 + 1.0
+                and orig.y0 - 6.0 <= r.y0
+                and r.y1 <= orig.y1 + 6.0
+            ):
+                side_bins["left"].append(r)
+            elif (
+                orig.x1 - 1.0 <= r.x0 <= orig.x1 + gap_max
+                and r.x1 <= orig.x1 + grow_cap
+                and orig.y0 - 6.0 <= r.y0
+                and r.y1 <= orig.y1 + 6.0
+            ):
+                side_bins["right"].append(r)
+
+        for side, glyphs in side_bins.items():
+            if len(glyphs) < 4:
+                continue
+            span = (
+                max(g.x1 for g in glyphs) - min(g.x0 for g in glyphs)
+                if side == "bottom"
+                else max(g.y1 for g in glyphs) - min(g.y0 for g in glyphs)
+            )
+            if span < 15.0:
+                continue
+            for r in glyphs:
+                if cur.contains(r):
+                    continue
+                centre = pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+                if any(b.contains(centre) for b in blocked):
+                    continue
+                if gutters and _across_gutter(orig, r, gutters):
+                    continue
+                if col_edges and _crosses_column_edge(orig, r, col_edges):
+                    continue
+                expanded = cur | r
+                if _newly_covers_main_text(ctx, (cur,), expanded, cfg) is not None:
+                    continue
+                if any(
+                    r.intersects(c) or (not orig.intersects(c) and expanded.intersects(c))
+                    for c in captions
+                ):
+                    continue
+                if any(expanded.intersects(o) for o in others if not o.is_empty):
+                    continue
+                if any((t + (-1, -1, 1, 1)).contains(r) for t in tables()):
+                    continue
+                cur = expanded
+        if cur != orig:
+            ctx.log(f"labels:vector_glyph_ticks {orig} -> {cur}")
             cand.rect = cur & ctx.page_rect
 
 
@@ -946,6 +1081,7 @@ def _run_page_pipeline(
     *,
     clock: Callable[[], float] | None = None,
     profile: LanguageProfile = AUTO_PROFILE,
+    repeated_rasters: list[pymupdf.Rect] | None = None,
 ) -> tuple[PageContext, list[CandidateBox], bool]:
     """Execute Phases 1–5 on `page` and return `(PageContext, candidates, is_scanned)`.
 
@@ -956,6 +1092,7 @@ def _run_page_pipeline(
     # Phase 1
     ctx = analyze_page(page, cfg=cfg, clock=clock, profile=profile)
     ctx.running_heads = list(running_heads or [])
+    ctx.repeated_rasters = list(repeated_rasters or [])
     # Phase 2
     raster_rects, has_full_page_img = detect_raster_regions(ctx, cfg=cfg)
     # Phase 3
@@ -1000,6 +1137,7 @@ def _run_page_pipeline(
     _attach_adjacent_label_lines(candidates, ctx, cfg, col_edges)
     _attach_stroke_labels(candidates, ctx, cfg, col_edges)
     _attach_glyph_images(candidates, ctx, cfg, col_edges)
+    _attach_vector_glyph_ticks(candidates, ctx, cfg, col_edges)
     _clear_running_heads(candidates, ctx)
     min_uncap_vec_dim = cfg.min_vector_dim * max(1.0, min(ctx.pw, ctx.ph) / 792.0)
     candidates = [

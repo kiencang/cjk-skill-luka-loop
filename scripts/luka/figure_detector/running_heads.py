@@ -98,3 +98,96 @@ def find_running_heads(pages: list[list[EdgeLine]]) -> list[list[pymupdf.Rect]]:
             if len(others) >= MIN_OTHER_PAGES:
                 found[i].append(pymupdf.Rect(line.rect))
     return found
+
+
+# Document-level repeated raster ornaments (running header/footer logos and body watermarks).
+RASTER_EDGE_BAND = 0.12
+RASTER_POS_TOL = 4.0
+RASTER_MIRROR_TOL = 6.0
+RASTER_DIM_TOL = 3.0
+RASTER_EDGE_MAX_H = 60.0
+RASTER_EDGE_MAX_W_FRAC = 0.35
+RASTER_WATERMARK_MIN_DIM = 120.0
+RASTER_WATERMARK_MIN_OTHERS = 3
+
+
+@dataclass(frozen=True)
+class PageImageBox:
+    """Placed bitmap image box on one page, used to spot logos/watermarks repeated across pages."""
+
+    rect: pymupdf.Rect
+    pw: float
+    ph: float
+
+
+def page_image_boxes(page: pymupdf.Page) -> list[PageImageBox]:
+    """Non-background placed bitmap image boxes of `page` (header metadata only; decodes zero pixels)."""
+    if heavy_page_content_bytes(page):
+        return []
+    area = page.rect
+    pw, ph = float(area.width), float(area.height)
+    if pw <= 0.0 or ph <= 0.0:
+        return []
+    out: list[PageImageBox] = []
+    for info in page.get_image_info(xrefs=False):
+        r = pymupdf.Rect(info["bbox"]) & area
+        if r.is_empty or r.width < 12.0 or r.height < 12.0:
+            continue
+        if (r.width * r.height) / (pw * ph) >= 0.78:
+            continue
+        out.append(PageImageBox(r, pw, ph))
+    return out
+
+
+def find_repeated_rasters(pages: list[list[PageImageBox]]) -> list[list[pymupdf.Rect]]:
+    """Per page, image boxes repeated at the same (or mirrored odd/even) position across nearby pages.
+
+    Catches two document-level non-figure patterns without decoding pixels:
+      1. Header/footer edge logos (top/bottom 12% band, <= 60 pt tall, <= 35% page width) recurring at the
+         same y and same or horizontally mirrored x on at least `MIN_OTHER_PAGES` other nearby pages.
+      2. Body watermarks (>= 120x120 pt) recurring at the exact same (x, y, w, h) on at least
+         `RASTER_WATERMARK_MIN_OTHERS` other nearby pages (4+ pages total); `raster.py` still requires
+         such body watermarks to be uncaptioned and overlaid with text/code before dropping them.
+    """
+    n = len(pages)
+    found: list[list[pymupdf.Rect]] = [[] for _ in range(n)]
+    if n < MIN_OTHER_PAGES + 1:
+        return found
+
+    for i, boxes in enumerate(pages):
+        if not boxes:
+            continue
+        lo = max(0, i - PAGE_WINDOW)
+        hi = min(n, i + PAGE_WINDOW + 1)
+        for box in boxes:
+            r, pw, ph = box.rect, box.pw, box.ph
+            in_edge = (
+                (r.y1 <= RASTER_EDGE_BAND * ph or r.y0 >= (1.0 - RASTER_EDGE_BAND) * ph)
+                and r.height <= RASTER_EDGE_MAX_H
+                and r.width <= RASTER_EDGE_MAX_W_FRAC * pw
+            )
+            is_wm_size = r.width >= RASTER_WATERMARK_MIN_DIM and r.height >= RASTER_WATERMARK_MIN_DIM
+            if not (in_edge or is_wm_size):
+                continue
+            mirrored_x0 = pw - r.x1
+            matched_pages = 0
+            for j in range(lo, hi):
+                if j == i:
+                    continue
+                for other in pages[j]:
+                    o = other.rect
+                    if (
+                        abs(o.width - r.width) > RASTER_DIM_TOL
+                        or abs(o.height - r.height) > RASTER_DIM_TOL
+                        or abs(o.y0 - r.y0) > RASTER_POS_TOL
+                    ):
+                        continue
+                    same_x = abs(o.x0 - r.x0) <= RASTER_POS_TOL
+                    mirrored_x = in_edge and abs(o.x0 - mirrored_x0) <= RASTER_MIRROR_TOL
+                    if same_x or mirrored_x:
+                        matched_pages += 1
+                        break
+            need = MIN_OTHER_PAGES if in_edge else RASTER_WATERMARK_MIN_OTHERS
+            if matched_pages >= need:
+                found[i].append(pymupdf.Rect(r))
+    return found

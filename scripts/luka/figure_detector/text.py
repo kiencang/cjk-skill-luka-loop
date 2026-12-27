@@ -104,48 +104,84 @@ def _is_bare_caption_label(text: str, profile: LanguageProfile = AUTO_PROFILE) -
     return False
 
 
+def _is_non_caption_axis_line(
+    text: str,
+    profile: LanguageProfile = AUTO_PROFILE,
+    *,
+    cur_cap_sz: float = 0.0,
+    line_sz: float = 0.0,
+) -> bool:
+    """True when a line below a caption is an adjacent chart axis tick, bare unit, or tiny `%` data label.
+
+    Prevents figure captions sitting right above a plot from swallowing the top Y-axis tick (`80.0%`),
+    bare unit (`%`, `(%)`), or smaller-font pie/bar data label (`イギリス 1.0%`), which would both pollute
+    the caption text and block axis-label absorption on the chart.
+    """
+    cleaned = unicodedata.normalize("NFKC", _clean_text(text))
+    if not cleaned:
+        return False
+    if cleaned in ("%", "(%)"):
+        return True
+    if cleaned.endswith("%"):
+        if profile.tick_token_rx.match(cleaned):
+            return True
+        if profile.count_words(cleaned) <= 4 and (cur_cap_sz <= 0.0 or line_sz <= 0.0 or line_sz <= 0.85 * cur_cap_sz):
+            return True
+    if profile.tick_token_rx.match(cleaned) and not cleaned.endswith("."):
+        # Avoid splitting a standalone 4-digit year unless it is visibly smaller than the caption font.
+        if re.fullmatch(r"\d{4}", cleaned):
+            return cur_cap_sz > 0.0 and line_sz > 0.0 and line_sz <= 0.85 * cur_cap_sz
+        return True
+    return False
+
+
 def _split_dict_block(
     blk: dict, cfg: DetectorConfig = DEFAULT_CONFIG, profile: LanguageProfile = AUTO_PROFILE
 ) -> list[TextBlock]:
-    """Split a PyMuPDF dict block across horizontal column jumps or mid-block captions."""
+    """Split a PyMuPDF dict block across horizontal column jumps, mid-block captions, or chart ticks."""
     _ensure_pymupdf()
-    raw_lines: list[tuple[pymupdf.Rect, str]] = []
+    raw_lines: list[tuple[pymupdf.Rect, str, float]] = []
     for ln in blk.get("lines", ()):
-        txt = "".join(s.get("text", "") for s in ln.get("spans", ())).strip()
+        spans = ln.get("spans", ())
+        txt = "".join(s.get("text", "") for s in spans).strip()
         if not txt:
             continue
         r = pymupdf.Rect(ln["bbox"])
         if not r.is_empty:
-            raw_lines.append((r, txt))
+            sz = max((float(s.get("size") or 0.0) for s in spans), default=0.0)
+            raw_lines.append((r, txt, sz))
 
     if not raw_lines:
         return []
 
-    groups: list[list[tuple[pymupdf.Rect, str]]] = []
-    cur: list[tuple[pymupdf.Rect, str]] = []
+    groups: list[list[tuple[pymupdf.Rect, str, float]]] = []
+    cur: list[tuple[pymupdf.Rect, str, float]] = []
     cur_rect: pymupdf.Rect | None = None
 
-    for lr, ltxt in raw_lines:
+    for lr, ltxt, lsz in raw_lines:
         if not cur or cur_rect is None:
-            cur = [(lr, ltxt)]
+            cur = [(lr, ltxt, lsz)]
             cur_rect = pymupdf.Rect(lr)
             continue
 
         gap_x = max(cur_rect.x0, lr.x0) - min(cur_rect.x1, lr.x1)
-        prev_r, prev_txt = cur[-1]
-        cur_kind = _classify_text_block("\n".join(t for _, t in cur), profile)
+        prev_r, prev_txt, _prev_sz = cur[-1]
+        cur_kind = _classify_text_block("\n".join(t for _, t, _ in cur), profile)
         line_kind = _classify_text_block(ltxt, profile)
         caption_split = line_kind in ("fig_caption", "tab_caption") and (
             cur_kind == "text"
             or prev_txt.rstrip().endswith((".", "!", "?", "。", "！", "？"))
             or (lr.y0 - prev_r.y1) >= 4.0
         )
-        if gap_x >= cfg.col_split_gap_x or caption_split:
+        axis_tick_split = cur_kind in ("fig_caption", "tab_caption") and _is_non_caption_axis_line(
+            ltxt, profile, cur_cap_sz=cur[0][2], line_sz=lsz
+        )
+        if gap_x >= cfg.col_split_gap_x or caption_split or axis_tick_split:
             groups.append(cur)
-            cur = [(lr, ltxt)]
+            cur = [(lr, ltxt, lsz)]
             cur_rect = pymupdf.Rect(lr)
         else:
-            cur.append((lr, ltxt))
+            cur.append((lr, ltxt, lsz))
             cur_rect = cur_rect | lr
 
     if cur:
@@ -154,10 +190,10 @@ def _split_dict_block(
     result: list[TextBlock] = []
     for grp in groups:
         grp_rect = pymupdf.Rect(grp[0][0])
-        for r, _ in grp[1:]:
+        for r, _, _ in grp[1:]:
             grp_rect = grp_rect | r
-        joined = "\n".join(t for _, t in grp)
-        inside = [r for r, _ in raw_lines if (r & grp_rect).get_area() >= 0.5 * max(r.get_area(), 1e-6)]
+        joined = "\n".join(t for _, t, _ in grp)
+        inside = [r for r, _, _ in raw_lines if (r & grp_rect).get_area() >= 0.5 * max(r.get_area(), 1e-6)]
         result.append(
             TextBlock(
                 grp_rect,
@@ -267,6 +303,10 @@ def _merge_caption_continuations(
                     continue
                 nxt_clean = _clean_text(nxt.text)
                 if not nxt_clean:
+                    continue
+                cap_line_h = cap.rect.height / max(1, cap.rows)
+                nxt_line_h = nxt.rect.height / max(1, nxt.rows)
+                if _is_non_caption_axis_line(nxt_clean, profile, cur_cap_sz=cap_line_h, line_sz=nxt_line_h):
                     continue
                 if cap_ends_sentence and not (nxt_clean[0].islower() or nxt_clean[0] in "(["):
                     continue
@@ -475,3 +515,77 @@ def _blocks_caption_search(tb: TextBlock) -> bool:
 def _blocks_axis_labels(tb: TextBlock) -> bool:
     """A caption, or a plain text block of at least `PHRASE_MIN_WORDS` words that is not a short axis label."""
     return tb.kind != "text" or (tb.word_count >= PHRASE_MIN_WORDS and not _is_short_axis_label(tb, vertical_ok=True))
+
+
+def _is_text_heading_banner(
+    r: pymupdf.Rect,
+    ctx: PageContext,
+    cfg: DetectorConfig,
+    *,
+    allow_multiline_box: bool = False,
+    max_overlaid_blocks: int = 0,
+) -> bool:
+    """True for a decorative banner/header/TOC box overlaid with a section/chapter heading (raster or vector)."""
+    is_thin_strip = r.height < cfg.min_raster_dim and r.width >= 0.50 * ctx.pw
+    is_multiline_heading_box = (
+        allow_multiline_box
+        and r.height <= 95.0
+        and r.width >= 0.30 * ctx.pw
+        and r.width >= 2.2 * r.height
+    )
+    is_top_chapter_banner = (
+        allow_multiline_box
+        and r.y0 <= ctx.page_rect.y0 + 4.0
+        and r.height <= 0.18 * ctx.ph
+        and r.width >= 0.65 * ctx.pw
+    )
+    is_top_toc_badge = (
+        allow_multiline_box
+        and r.y0 <= ctx.page_rect.y0 + 0.12 * ctx.ph
+        and r.height <= 95.0
+        and r.width >= 1.1 * r.height
+    )
+    if not (is_thin_strip or is_multiline_heading_box or is_top_chapter_banner or is_top_toc_badge):
+        return False
+    overlaid = [
+        tb
+        for tb in ctx.text_blocks
+        if tb.kind == "text"
+        and r.intersects(tb.rect)
+        and (
+            _vert_overlap(r, tb.rect) >= 0.45 * min(r.height, tb.rect.height)
+            if is_thin_strip
+            else (r & tb.rect).get_area() >= 0.60 * max(1.0, tb.rect.get_area())
+        )
+    ]
+    if not overlaid:
+        return False
+    if max_overlaid_blocks > 0 and len(overlaid) > max_overlaid_blocks:
+        return False
+    overlaid.sort(key=lambda b: (round(b.rect.y0, 1), b.rect.x0))
+    total_w = sum(tb.rect.width for tb in overlaid)
+    total_words = sum(tb.word_count for tb in overlaid)
+    joined = unicodedata.normalize("NFKC", _clean_text(" ".join(tb.text for tb in overlaid)))
+    joined_matches = bool(ctx.profile.section_heading_rx.match(joined))
+
+    if is_thin_strip:
+        if joined_matches or any(
+            ctx.profile.section_heading_rx.match(unicodedata.normalize("NFKC", _clean_text(tb.text)))
+            for tb in overlaid
+        ):
+            return True
+        return total_words >= 4 and total_w >= 0.30 * r.width
+
+    if is_top_chapter_banner and joined_matches and total_words <= 40:
+        return True
+    if is_multiline_heading_box:
+        if joined_matches and (total_words <= 15 or total_w >= 0.40 * r.width):
+            return True
+        if total_w >= 0.40 * r.width and any(
+            ctx.profile.section_heading_rx.match(unicodedata.normalize("NFKC", _clean_text(tb.text)))
+            for tb in overlaid
+        ):
+            return True
+    if is_top_toc_badge and joined_matches and total_words <= 6:
+        return True
+    return False

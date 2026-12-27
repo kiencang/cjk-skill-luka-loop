@@ -151,19 +151,24 @@ _ZH_EN_PROSE_RE = re.compile(
 
 # Multi-level Japanese white-paper number-first prefix (requires >= 1 separator, e.g. "3-2-4-1図", "5-5-7図", "1-4-3②図").
 _JA_MULTI_LEVEL_NUM = r"[0-9０-９]+(?:\s*[\-‐‑－–—−.．][0-9０-９]+)+"
+# Japanese compound number allowing parenthesized sub-index (e.g. "1-(1)-6", "1-(1)-10").
+_JA_PAREN_NUM_SEQ = r"[0-9０-９]+(?:\s*[.\-‐‑．－–—−·・]\s*(?:[0-9０-９]+|[（(][0-9０-９]+[）)]))+[a-zA-Z]?"
+# ANRE-style bracketed multi-segment figure code without trailing 図 (e.g. "【第213-1-1】", "【第112-4-1】").
+_JA_BRACKET_MULTI_SEG = r"【\s*第\s*[0-9０-９]+(?:\s*[\-‐‑－–—−]\s*[0-9０-９]+){2,}\s*】"
 _JA_ONLY_FIG_BODY = (
     rf"(?:(?:附|付|補|続|参考)?(?:図表|図|写真){_CJK_CAPTION_ID}"
     r"|(?:参考)?写真\s*[:：](?=\s*\S)"
-    rf"|(?:附|付|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    rf"|(?:附|付|補)?第\s*(?:{_JA_PAREN_NUM_SEQ}|{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
     r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?(?:図表|図|写真)"
     r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
+    rf"|{_JA_BRACKET_MULTI_SEG}"
     rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*(?:図表|図|写真)"
     rf"|{_JA_MULTI_LEVEL_NUM}(?:\s*[①-⑳])?\s*(?:図表|図)"
     r"|資料\s*特[\-‐‑－–—−]\s*[0-9０-９]+)"
 )
 _JA_ONLY_TAB_BODY = (
     rf"(?:(?:附|付|補|続|参考)?表{_CJK_CAPTION_ID}"
-    rf"|(?:附|付|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    rf"|(?:附|付|補)?第\s*(?:{_JA_PAREN_NUM_SEQ}|{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
     r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?表"
     r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
     rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*表"
@@ -197,12 +202,17 @@ _JA_EN_PROSE_RE = re.compile(
 # Korean (`ko`) patterns
 # ---------------------------------------------------------------------------
 
+_KO_NUM_SEQ = r"[0-9０-９]+(?:\s*[.\-‐‑．－–—−·・](?:[0-9０-９]+|[가-하]))*[a-zA-Z]?"
 _KO_CAPTION_ID = (
-    rf"\s*[\-‐‑－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
+    rf"\s*[\-‐‑－–—−]?\s*(?:{_KO_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
     r"(?![0-9０-９])"
 )
-_KO_ONLY_FIG_RE = re.compile(_wrap_optional_brackets(rf"(?:부록\s*)?(?:그림|도표|사진|부도){_KO_CAPTION_ID}"))
-_KO_ONLY_TAB_RE = re.compile(_wrap_optional_brackets(rf"(?:부록\s*)?(?:표|부표){_KO_CAPTION_ID}"))
+_KO_ONLY_FIG_RE = re.compile(
+    _wrap_optional_brackets(rf"(?:(?:부록\s*)?(?:그림|도표|사진|부도)|(?:그림|도표|사진)\s+부록){_KO_CAPTION_ID}")
+)
+_KO_ONLY_TAB_RE = re.compile(
+    _wrap_optional_brackets(rf"(?:(?:부록\s*)?(?:표|부표)|표\s+부록){_KO_CAPTION_ID}")
+)
 
 _KO_PROSE_BODY = (
     r"(?:\s*[）\)\]］】》〉]"
@@ -224,16 +234,17 @@ _KO_EN_PROSE_RE = re.compile(
 _COMBINED_ZH_JA_FIG_BODY = (
     rf"(?:(?:附|付|补|補|续|續|続|参考)?(?:図表|[图圖図]|写真){_CJK_CAPTION_ID}"
     r"|(?:参考)?写真\s*[:：](?=\s*\S)"
-    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    rf"|(?:附|付|补|補)?第\s*(?:{_JA_PAREN_NUM_SEQ}|{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
     r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?(?:図表|[图圖図]|写真)"
     r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
+    rf"|{_JA_BRACKET_MULTI_SEG}"
     rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*(?:図表|図|写真)"
     rf"|{_JA_MULTI_LEVEL_NUM}(?:\s*[①-⑳])?\s*(?:図表|図)"
     r"|資料\s*特[\-‐‑－–—−]\s*[0-9０-９]+)"
 )
 _COMBINED_ZH_JA_TAB_BODY = (
     rf"(?:(?:附|付|补|補|续|續|続|参考)?表{_CJK_CAPTION_ID}"
-    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
+    rf"|(?:附|付|补|補)?第\s*(?:{_JA_PAREN_NUM_SEQ}|{_CJK_ROMAN_NUM}|{_CJK_ALPHA_NUM}|{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*"
     r"(?:(?:参考|付|附)\s*[0-9０-９]*\s*)?表"
     r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?"
     rf"|【?\s*コラム\s*(?:{_CJK_ROMAN_NUM}|{_CJK_NUM_SEQ})(?:\s*[①-⑳])?\s*表"
@@ -273,14 +284,16 @@ _JA_SECTION_HEADING_RE = re.compile(
 _KO_SECTION_HEADING_RE = re.compile(
     rf"^(?:{_EN_SECTION_HEADING_PART}|{_CJK_MULTI_LEVEL_HEADING}"
     r"|제\s*[0-9０-９]+\s*[장절부편]"
-    r"|(?:서론|결론|참고문헌|부록|요약)(?:\s|$))"
+    r"|(?:[Ⅰ-Ⅻⅰ-ⅻ]+|[IVX]{1,4}\.?)\s+[가-힣]{2,}"
+    r"|(?:목\s*차|차\s*례|표\s*차\s*례|그림\s*차\s*례|서론|결론|참고문헌|부록|요약)(?:\s|$))"
 )
 _SECTION_HEADING_RE = re.compile(
     rf"^(?:{_EN_SECTION_HEADING_PART}|{_CJK_MULTI_LEVEL_HEADING}"
     r"|第\s*[0-9０-９一二三四五六七八九十百]+\s*[章節节編部篇]"
     r"|제\s*[0-9０-９]+\s*[장절부편]"
+    r"|(?:[Ⅰ-Ⅻⅰ-ⅻ]+|[IVX]{1,4}\.?)\s+[가-힣]{2,}"
     r"|[一二三四五六七八九十]{1,3}、\s*\S{3,}"
-    r"|(?:摘要|引言|前言|绪论|结论|参考文献|致谢|附录|はじめに|おわりに|まとめ|付録|要旨|서론|결론|참고문헌|부록|요약)(?:\s|$))"
+    r"|(?:摘要|引言|前言|绪论|结论|参考文献|致谢|附录|はじめに|おわりに|まとめ|付録|要旨|목\s*차|차\s*례|표\s*차\s*례|그림\s*차\s*례|서론|결론|참고문헌|부록|요약)(?:\s|$))"
 )
 
 _BASE_TICK_PART = r"[($€£¥+\-−±]?\d[\d,./:%^eE+\-]*[)%°]?|\([a-zA-Z0-9]{1,2}\)|[xyztrfkpqvnmXYZT]"

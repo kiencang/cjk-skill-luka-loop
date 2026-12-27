@@ -38,6 +38,7 @@ from .text import (
     _blocks_axis_labels,
     _blocks_caption_search,
     _is_short_axis_label,
+    _is_text_heading_banner,
 )
 
 
@@ -83,12 +84,136 @@ def _has_overlapping_word(
     return False
 
 
+def _is_non_white_fill(fill: object) -> bool:
+    if isinstance(fill, (int, float)):
+        return float(fill) < 0.96
+    if isinstance(fill, (tuple, list)) and fill:
+        return min(float(v) for v in fill[:3]) < 0.96
+    return False
+
+
+def _fill_key(fill: object) -> tuple[int, ...]:
+    if isinstance(fill, (int, float)):
+        v = round(float(fill) * 50)
+        return (v, v, v)
+    if isinstance(fill, (tuple, list)):
+        return tuple(round(float(v) * 50) for v in fill[:3])
+    return ()
+
+
+def _find_bar_series_indices(drawings: list[dict], pw: float) -> set[int]:
+    """Identify strokeless filled rects belonging to horizontal or stacked bar-chart series.
+
+    Protects chart data bars carrying overlaid percentage/value labels or wide 100%-scale bars from being
+    stripped by `_filter_drawings`'s text-highlight and wide-band filters, while never matching uniform-width
+    table row shading or fixed-column shaded tables (requires varying bar lengths or varying split positions).
+    """
+    cands: list[tuple[int, pymupdf.Rect, tuple[int, ...]]] = []
+    max_w = 0.72 * pw
+    for idx, dr in enumerate(drawings):
+        if dr.get("color") is not None or dr.get("fill") is None:
+            continue
+        if not _is_non_white_fill(dr["fill"]):
+            continue
+        r = dr["rect"]
+        if 3.0 <= r.height <= 28.0 and 2.0 <= r.width <= max_w:
+            cands.append((idx, r, _fill_key(dr["fill"])))
+    if len(cands) < 4:
+        return set()
+
+    protected: set[int] = set()
+
+    # Pattern A: >= 4 horizontal bars aligned on left (x0) or right (x1) with matching height and varying widths.
+    for edge_fn in (lambda r: r.x0, lambda r: r.x1):
+        ordered = sorted(cands, key=lambda it: (edge_fn(it[1]), it[1].height))
+        i = 0
+        n = len(ordered)
+        while i < n:
+            e0 = edge_fn(ordered[i][1])
+            j = i + 1
+            while j < n and edge_fn(ordered[j][1]) - e0 <= 2.0:
+                j += 1
+            if j - i >= 4:
+                # Partition this aligned-edge slice by bar height (tolerance 2.0 pt)
+                by_h = sorted(ordered[i:j], key=lambda it: it[1].height)
+                a = 0
+                while a < len(by_h):
+                    h0 = by_h[a][1].height
+                    b = a + 1
+                    while b < len(by_h) and by_h[b][1].height - h0 <= 2.0:
+                        b += 1
+                    grp = by_h[a:b]
+                    if len(grp) >= 4:
+                        # Count distinct non-overlapping Y rows and distinct bar widths
+                        ys = sorted(0.5 * (it[1].y0 + it[1].y1) for it in grp)
+                        distinct_rows = 1
+                        last_y = ys[0]
+                        for cy in ys[1:]:
+                            if cy - last_y >= 4.0:
+                                distinct_rows += 1
+                                last_y = cy
+                        ws = [it[1].width for it in grp]
+                        width_bins = {int(w // 4.0) for w in ws}
+                        if distinct_rows >= 4 and (max(ws) - min(ws)) >= 15.0 and len(width_bins) >= 3:
+                            for idx, _, _ in grp:
+                                protected.add(idx)
+                    a = b
+            i = j
+
+    # Pattern B: >= 3 stacked horizontal bar rows of >= 2 touching multi-color segments with varying split Xs.
+    by_y = sorted(cands, key=lambda it: (it[1].y0, it[1].x0))
+    rows: list[list[tuple[int, pymupdf.Rect, tuple[int, ...]]]] = []
+    for item in by_y:
+        _, r, _ = item
+        if rows and abs(r.y0 - rows[-1][0][1].y0) <= 1.5 and abs(r.y1 - rows[-1][0][1].y1) <= 1.5:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+
+    stacked_rows: list[tuple[float, float, float, list[int]]] = []  # (x0, h, first_split_x, indices)
+    for row in rows:
+        if len(row) < 2:
+            continue
+        row.sort(key=lambda it: it[1].x0)
+        chain: list[tuple[int, pymupdf.Rect, tuple[int, ...]]] = [row[0]]
+        for item in row[1:]:
+            prev_r = chain[-1][1]
+            cur_r = item[1]
+            if cur_r.x0 >= prev_r.x0 - 1.0 and cur_r.x0 - prev_r.x1 <= 2.5:
+                chain.append(item)
+            else:
+                if len(chain) >= 2 and len({it[2] for it in chain}) >= 2:
+                    stacked_rows.append((chain[0][1].x0, chain[0][1].height, chain[0][1].x1, [it[0] for it in chain]))
+                chain = [item]
+        if len(chain) >= 2 and len({it[2] for it in chain}) >= 2:
+            stacked_rows.append((chain[0][1].x0, chain[0][1].height, chain[0][1].x1, [it[0] for it in chain]))
+
+    if len(stacked_rows) >= 3:
+        stacked_rows.sort(key=lambda s: (s[0], s[1]))
+        i = 0
+        while i < len(stacked_rows):
+            x0_ref, h_ref = stacked_rows[i][0], stacked_rows[i][1]
+            j = i + 1
+            while j < len(stacked_rows) and stacked_rows[j][0] - x0_ref <= 2.5 and abs(stacked_rows[j][1] - h_ref) <= 2.0:
+                j += 1
+            grp_s = stacked_rows[i:j]
+            if len(grp_s) >= 3:
+                splits = [s[2] for s in grp_s]
+                if (max(splits) - min(splits)) >= 4.0:
+                    for _, _, _, idxs in grp_s:
+                        protected.update(idxs)
+            i = j
+
+    return protected
+
+
 def _filter_drawings(
     ctx: PageContext, raster_rects: list[pymupdf.Rect], cfg: DetectorConfig = DEFAULT_CONFIG
 ) -> list[dict]:
     """Remove page frames, divider rules, highlights, watermarks, and tall sidebar containers."""
     top_y, bot_y = ctx.page_rect.y0, ctx.page_rect.y1
     word_bands = _build_word_bands(ctx.word_rects) if ctx.word_rects else {}
+    bar_series_indices = _find_bar_series_indices(ctx.drawings, ctx.pw)
     wm_indices = {i for i, dr in enumerate(ctx.drawings) if _is_light_gray_watermark_glyph(dr)}
     drop_wm = len(wm_indices) >= 4 and any(
         _has_overlapping_word(ctx.drawings[i]["rect"], word_bands) for i in wm_indices
@@ -120,7 +245,7 @@ def _filter_drawings(
         if (r.y1 < (top_y + 48.0) or r.y0 > (bot_y - 40.0)) and r.height < 28.0:
             continue
 
-        if dr.get("color") is None and dr.get("fill") is not None:
+        if dr.get("color") is None and dr.get("fill") is not None and idx not in bar_series_indices:
             if r.width >= 0.30 * ctx.pw:
                 continue
             if 4.0 <= r.height <= 24.0 and _has_overlapping_word(r, word_bands, require_half_vert=True):
@@ -647,6 +772,65 @@ def _reject_trivial_shape(f: _ClusterFeatures) -> FilterDecision | None:
     return None
 
 
+def _reject_hollow_single_box(f: _ClusterFeatures) -> FilterDecision | None:
+    """Uncaptioned, raster/curve/bar-free hollow or shaded single table cell (outer box + perimeter borders).
+
+    HWP/Word/InDesign frequently emit a single table cell as 1 background fill + 4 separate border strokes
+    (5-6 primitives), slipping past `_reject_trivial_shape (<= 2)` even though the interior holds zero
+    graphic elements (only text, or 1-2 full-span cell dividers).
+    """
+    if (
+        f.has_raster
+        or f.has_fig_cap
+        or f.has_curves_1
+        or getattr(f, "has_colored_bars", False)
+        or not f.inside_drawings
+    ):
+        return None
+    rect = f.rect
+    cell_fills = 0
+    internal_dividers = 0
+    for dr in f.inside_drawings:
+        r = dr["rect"]
+        if min(r.width, r.height) <= 3.5:
+            on_left = r.width <= 3.5 and abs(r.x0 - rect.x0) <= 3.0
+            on_right = r.width <= 3.5 and abs(r.x1 - rect.x1) <= 3.0
+            on_top = r.height <= 3.5 and abs(r.y0 - rect.y0) <= 3.0
+            on_bot = r.height <= 3.5 and abs(r.y1 - rect.y1) <= 3.0
+            if on_left or on_right or on_top or on_bot:
+                continue
+            full_h_div = r.height <= 3.5 and r.width >= 0.85 * rect.width
+            full_v_div = r.width <= 3.5 and r.height >= 0.85 * rect.height
+            if full_h_div or full_v_div:
+                internal_dividers += 1
+                continue
+            return None
+        if _is_simple_box_drawing(dr):
+            is_outer = _is_frame_for(r, rect)
+            is_edge_col_fill = r.height >= 0.90 * rect.height and (
+                abs(r.x0 - rect.x0) <= 3.0 or abs(r.x1 - rect.x1) <= 3.0
+            )
+            is_edge_row_fill = r.width >= 0.90 * rect.width and (
+                abs(r.y0 - rect.y0) <= 3.0 or abs(r.y1 - rect.y1) <= 3.0
+            )
+            if is_outer or is_edge_col_fill or is_edge_row_fill:
+                cell_fills += 1
+                continue
+        return None
+    if cell_fills <= 2 and internal_dividers <= 2:
+        return FilterDecision(False, "reject:hollow_single_box", soft_reject=True)
+    return None
+
+
+def _reject_section_heading_banner(f: _ClusterFeatures) -> FilterDecision | None:
+    """Uncaptioned decorative vector banner/badge overlaid exclusively with a section/chapter/TOC heading."""
+    if f.has_raster or f.has_fig_cap or getattr(f, "has_colored_bars", False):
+        return None
+    if _is_text_heading_banner(f.rect, f.ctx, f.cfg, allow_multiline_box=True, max_overlaid_blocks=2):
+        return FilterDecision(False, "reject:section_heading_banner")
+    return None
+
+
 def _reject_tall_narrow_column(f: _ClusterFeatures) -> FilterDecision | None:
     """Uncaptioned, raster-free tall narrow column (sidebar rail, timeline bar)."""
     rect, ctx = f.rect, f.ctx
@@ -771,6 +955,8 @@ _VECTOR_CLUSTER_RULES = (
     _reject_table_column_slice,
     _reject_prose_box,
     _reject_trivial_shape,
+    _reject_hollow_single_box,
+    _reject_section_heading_banner,
     _reject_tall_narrow_column,
     _reject_ui_text_card,
     _reject_financial_numeric_table,

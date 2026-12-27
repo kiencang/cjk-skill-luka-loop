@@ -26,9 +26,9 @@ from .model import (
     pymupdf,
 )
 from .text import (
-    _clean_text,
     _is_sentence,
     _is_short_axis_label,
+    _is_text_heading_banner,
 )
 
 
@@ -158,44 +158,6 @@ def _find_tiled_backdrop_indices(
     return skipped
 
 
-def _is_text_heading_banner(
-    r: pymupdf.Rect, ctx: PageContext, cfg: DetectorConfig, *, allow_multiline_box: bool = False
-) -> bool:
-    """True for a wide raster bar overlaid with a section heading (or thin wide bar overlaid with text)."""
-    is_thin_strip = r.height < cfg.min_raster_dim and r.width >= 0.50 * ctx.pw
-    is_multiline_heading_box = (
-        allow_multiline_box
-        and r.height <= 95.0
-        and r.width >= 0.30 * ctx.pw
-        and r.width >= 2.2 * r.height
-    )
-    if not (is_thin_strip or is_multiline_heading_box):
-        return False
-    overlaid = [
-        tb
-        for tb in ctx.text_blocks
-        if tb.kind == "text"
-        and r.intersects(tb.rect)
-        and (
-            _vert_overlap(r, tb.rect) >= 0.45 * min(r.height, tb.rect.height)
-            if is_thin_strip
-            else (r & tb.rect).get_area() >= 0.60 * max(1.0, tb.rect.get_area())
-        )
-    ]
-    if not overlaid:
-        return False
-    total_w = sum(tb.rect.width for tb in overlaid)
-    for tb in overlaid:
-        cleaned = _clean_text(tb.text)
-        if ctx.profile.section_heading_rx.match(cleaned):
-            if is_thin_strip or total_w >= 0.40 * r.width:
-                return True
-    if not is_thin_strip:
-        return False
-    total_words = sum(tb.word_count for tb in overlaid)
-    return total_words >= 4 and total_w >= 0.30 * r.width
-
-
 def detect_raster_regions(
     ctx: PageContext, cfg: DetectorConfig = DEFAULT_CONFIG
 ) -> tuple[list[pymupdf.Rect], bool]:
@@ -235,6 +197,14 @@ def detect_raster_regions(
         ):
             ctx.log(f"raster:skip vertical_bleed {r}")
             continue
+        if (
+            ctx.is_repeated_raster(r)
+            and _match_caption(r, ctx.fig_captions, ctx.text_blocks, cfg, profile=ctx.profile) is None
+        ):
+            in_edge_band = r.y1 <= ctx.page_rect.y0 + 0.12 * ctx.ph or r.y0 >= ctx.page_rect.y1 - 0.12 * ctx.ph
+            if in_edge_band or _count_words_inside(r, ctx.word_rects) >= 6:
+                ctx.log(f"raster:skip repeated_doc_raster {r}")
+                continue
         # Trim white image margins only after the page-background checks above, so a scanned page with white
         # borders is still recognised as a background instead of turning into one giant "figure".
         if trim_allowed and info.get("xref") and r.get_area() >= cfg.min_raster_area:

@@ -28,6 +28,7 @@ from figure_detector import (  # noqa: E402
 from figure_detector.caption_match import _is_inner_caption  # noqa: E402
 from figure_detector.lang_profiles import count_words_auto, count_words_cjk, count_words_ko  # noqa: E402
 from figure_detector.pipeline import _run_page_pipeline  # noqa: E402
+from figure_detector.running_heads import find_repeated_rasters, page_image_boxes  # noqa: E402
 
 
 class TestLanguageProfileIsolation(unittest.TestCase):
@@ -67,6 +68,11 @@ class TestLanguageProfileIsolation(unittest.TestCase):
         self.assertEqual(_classify_text_block("3-2-4-1図 少年院入院者の人員の推移", JA_PROFILE), "fig_caption")
         self.assertEqual(_classify_text_block("1-4-3②図 価格交渉・価格転嫁の動向", JA_PROFILE), "fig_caption")
         self.assertEqual(_classify_text_block("資料 特-6 スギ花粉飛散総数の推移", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("第１－（１）－６図 設備投資額の推移等", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("第１－（１）－10図 消費者態度指数の推移", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("第１－（１）－10図により、消費者態度指数の動向をみていく。", JA_PROFILE), "text")
+        self.assertEqual(_classify_text_block("【第261-3-1】需給調整市場の概要", JA_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("【第1章】はじめに", JA_PROFILE), "text")
         self.assertEqual(_classify_text_block("3-2-4-1図は、少年院入院者の推移を見たものである。", JA_PROFILE), "text")
         self.assertEqual(_classify_text_block("資料：総務省「労働力調査」", JA_PROFILE), "text")
         self.assertEqual(_classify_text_block("3-2-4-1図 少年院入院者の人員の推移", ZH_PROFILE), "text")
@@ -77,6 +83,10 @@ class TestLanguageProfileIsolation(unittest.TestCase):
         self.assertEqual(_classify_text_block("[그림 3-1] 공연수요의 가격탄력성", KO_PROFILE), "fig_caption")
         self.assertEqual(_classify_text_block("부록 그림 4. 계속", KO_PROFILE), "fig_caption")
         self.assertEqual(_classify_text_block("부록 표 2-1 지역별 현황", KO_PROFILE), "tab_caption")
+        self.assertEqual(_classify_text_block("그림 부록 1-나-9 정보보호 위협요인 우려 정도", KO_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("그림 부록 1-나-1 정보보호 정책 수립", KO_PROFILE), "fig_caption")
+        self.assertEqual(_classify_text_block("표 부록 2-가-3 업종별 통계", KO_PROFILE), "tab_caption")
+        self.assertEqual(_classify_text_block("그림 부록 1-나-9 정보보호 위협요인", ZH_PROFILE), "text")
         self.assertEqual(_classify_text_block("부록 그림 4. 계속", ZH_PROFILE), "text")
         self.assertEqual(_classify_text_block("<표 2-1> 평균 티켓가격", KO_PROFILE), "tab_caption")
         self.assertEqual(_classify_text_block("그림 1(a)에서 확인되는 바와 같이", KO_PROFILE), "text")
@@ -395,6 +405,119 @@ class TestGeometricBackdropBannerAndProfiles(unittest.TestCase):
         doc.close()
         self.assertEqual(len(candidates), 1)
         self.assertLessEqual(candidates[0].rect.x0, 106.0, f"left survey labels sliced: {candidates[0].rect}")
+
+    def test_horizontal_bar_chart_with_overlaid_values_and_wide_bars_is_kept(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((180, 165), "図120-7 直近3年間で実施した企業行動", fontname="japan", fontsize=10)
+        # 10 horizontal light-blue bars (top 2 wider than 0.30*pw=178.5pt, values overlaid on bars)
+        # plus dense Japanese survey labels on the left that would trigger prose_box if bars were dropped.
+        page.draw_rect(pymupdf.Rect(70, 200, 500, 440), color=(0.2, 0.2, 0.2), fill=None, width=0.6)
+        widths = (265, 225, 175, 140, 110, 88, 72, 55, 40, 24)
+        for i, w in enumerate(widths):
+            y0 = 212 + i * 21
+            page.draw_rect(pymupdf.Rect(199, y0, 199 + w, y0 + 13), color=None, fill=(0.75, 0.90, 0.98))
+            page.insert_text((76, y0 + 10), f"項目{i + 1}：企業行動の実施状況に関する詳細な設問ラベル", fontname="japan", fontsize=7.0)
+            page.insert_text((205 + min(w - 18, 80), y0 + 10), f"{80.0 - i * 7.5:.1f}%", fontsize=7.0)
+        ctx, candidates, _ = _run_page_pipeline(page, profile=JA_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1, ctx.trace)
+        self.assertIsNotNone(candidates[0].caption_idx)
+
+    def test_caption_splits_tick_line_and_never_paralyzes_axis_absorption(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        # Caption sits right above the plot top; 80.0% sits just below the caption at the Y-axis top.
+        page.insert_text((92, 298), "圖11-3 通報案件被害人性別分析", fontname="china-t", fontsize=10)
+        for idx, pct in enumerate(("80.0%", "60.0%", "40.0%", "20.0%", "0%")):
+            page.insert_text((96, 315 + idx * 36), pct, fontsize=8)
+        # Plot box starts at x=129, y=312..468 (touching caption/80.0% band).
+        page.draw_rect(pymupdf.Rect(129, 312, 520, 468), color=(0.3, 0.3, 0.3), fill=None, width=0.6)
+        for i, h in enumerate((110, 85, 95, 75)):
+            page.draw_rect(pymupdf.Rect(160 + i * 85, 468 - h, 195 + i * 85, 468), color=None, fill=(0.25, 0.6, 0.85))
+        ctx, candidates, _ = _run_page_pipeline(page, profile=ZH_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1)
+        self.assertLessEqual(candidates[0].rect.x0, 100.0, f"Y-axis ticks were clipped: {candidates[0].rect}")
+        cap_txt = ctx.fig_captions[candidates[0].caption_idx].text
+        self.assertNotIn("80.0%", cap_txt)
+
+    def test_vertical_y_axis_category_column_is_absorbed_not_blocked_as_prose(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((83, 196), "第1-3-20図 OECD加盟国の労働生産性", fontname="japan", fontsize=10)
+        # 14 stacked short country names forming a single narrow multi-line text block (word_count > 12).
+        countries = [
+            "アイルランド", "ノルウェー", "ルクセンブルク", "米国", "スイス", "ベルギー", "デンマーク",
+            "オーストリア", "イタリア", "オランダ", "ドイツ", "フランス", "日本", "韓国",
+        ]
+        for i, name in enumerate(countries):
+            y = 240 + i * 16
+            page.insert_text((96, y), name, fontname="japan", fontsize=7.5)
+            page.draw_rect(pymupdf.Rect(156, y - 7, 360 - i * 12, y + 3), color=None, fill=(0.25, 0.45, 0.8))
+        page.draw_line((156, 230), (156, 465), color=(0, 0, 0), width=0.7)
+        page.draw_line((156, 465), (370, 465), color=(0, 0, 0), width=0.7)
+        _ctx, candidates, _ = _run_page_pipeline(page, profile=JA_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1)
+        self.assertLessEqual(candidates[0].rect.x0, 102.0, f"country Y-axis column clipped: {candidates[0].rect}")
+
+    def test_outlined_vector_glyph_x_axis_ticks_are_attached(self) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((320, 100), "圖 3-52 資本適足率分布", fontname="china-t", fontsize=10)
+        page.draw_rect(pymupdf.Rect(320, 120, 516, 262), color=(0, 0, 0), fill=None, width=0.7)
+        for i, h in enumerate((60, 85, 95, 70, 105)):
+            page.draw_rect(pymupdf.Rect(342 + i * 34, 262 - h, 360 + i * 34, 262), color=None, fill=(0.2, 0.5, 0.8))
+        # Outlined tiny vector glyph digits (3x4.5 pt) sitting 6 pt below y1=262 (years 109..113).
+        for i in range(5):
+            bx = 344 + i * 34
+            for k in range(3):
+                page.draw_rect(pymupdf.Rect(bx + k * 4, 268, bx + k * 4 + 3, 272.5), color=None, fill=(0, 0, 0))
+        _ctx, candidates, _ = _run_page_pipeline(page, profile=ZH_PROFILE)
+        doc.close()
+        self.assertEqual(len(candidates), 1)
+        self.assertGreaterEqual(candidates[0].rect.y1, 272.0, f"vector glyph X-ticks clipped: {candidates[0].rect}")
+
+    def test_repeated_document_footer_logo_and_code_watermark_are_dropped(self) -> None:
+        doc = pymupdf.open()
+        logo_png = self._png_bytes(65, 36, (40, 90, 160))
+        wm_png = self._png_bytes(320, 260, (235, 240, 245))
+        for p in range(5):
+            page = doc.new_page(width=595, height=842)
+            # Mirrored odd/even footer logo in bottom 12% band.
+            lx0 = 486 if p % 2 == 0 else 52
+            page.insert_image(pymupdf.Rect(lx0, 790, lx0 + 65, 826), stream=logo_png, keep_proportion=False)
+            # Centered body watermark behind short Python code lines (too few prose words for prose_backdrop_watermark).
+            page.insert_image(pymupdf.Rect(125, 260, 470, 540), stream=wm_png, keep_proportion=False)
+            for row in range(6):
+                page.insert_text((65, 310 + row * 24), f"result_{row} = pipeline.run(query_item_{row})", fontsize=9)
+        img_boxes = [page_image_boxes(doc[i]) for i in range(len(doc))]
+        rep = find_repeated_rasters(img_boxes)
+        _ctx, candidates, _ = _run_page_pipeline(doc[2], profile=ZH_PROFILE, repeated_rasters=rep[2])
+        doc.close()
+        self.assertEqual(candidates, [])
+
+    def test_vector_section_heading_and_toc_boxes_are_rejected(self) -> None:
+        doc = pymupdf.open()
+        # Page 1: decorative vector Korean chapter banner ("제6장 결론 및 권고사항") with corner accents.
+        page1 = doc.new_page(width=556, height=754)
+        page1.draw_rect(pymupdf.Rect(79, 105, 475, 148), color=(0.5, 0.5, 0.5), fill=(0.94, 0.94, 0.94), width=0.8)
+        for dx in (82, 468):
+            page1.draw_rect(pymupdf.Rect(dx, 108, dx + 5, 113), color=None, fill=(0.3, 0.3, 0.3))
+        page1.insert_text((190, 132), "제6장 결론 및 권고사항", fontname="korea", fontsize=14)
+        _ctx1, cands1, _ = _run_page_pipeline(page1, profile=KO_PROFILE)
+
+        # Page 2: top-corner vector TOC badge ("표차례").
+        page2 = doc.new_page(width=556, height=754)
+        page2.draw_rect(pymupdf.Rect(378, 38, 478, 112), color=(0.2, 0.4, 0.7), fill=(0.92, 0.95, 0.98), width=0.8)
+        page2.draw_line((384, 52), (470, 52), color=(0.2, 0.4, 0.7), width=1.5)
+        page2.draw_line((384, 98), (470, 98), color=(0.2, 0.4, 0.7), width=1.5)
+        page2.insert_text((408, 86), "표차례", fontname="korea", fontsize=12)
+        _ctx2, cands2, _ = _run_page_pipeline(page2, profile=KO_PROFILE)
+        doc.close()
+        self.assertEqual(cands1, [])
+        self.assertEqual(cands2, [])
 
 
 if __name__ == "__main__":

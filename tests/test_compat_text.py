@@ -77,6 +77,36 @@ class TestVerticalWords(unittest.TestCase):
     def test_top_to_bottom_title(self) -> None:
         self._check(270)
 
+    def test_faux_bold_overprinted_glyphs_are_deduplicated_without_merging_double_digits(self) -> None:
+        import pymupdf
+        import _pymupdf_compat as compat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "faux_bold.pdf"
+            doc = pymupdf.open()
+            try:
+                page = doc.new_page(width=595, height=842)
+                # Simulate faux-bold by overprinting identical glyphs at 0.0 pt and +0.25 pt offsets.
+                page.insert_text((72.0, 100.0), "Figure 16", fontsize=12)
+                page.insert_text((72.2, 100.0), "Figure 16", fontsize=12)
+                # Legitimate repeated digits/letters on the next line must stay intact.
+                page.insert_text((72.0, 140.0), "Year 2022 value 1100", fontsize=10)
+                doc.save(str(pdf))
+            finally:
+                doc.close()
+
+            cdoc = compat.open(str(pdf))
+            try:
+                text = cdoc[0].get_text("text")
+                words = [w[4] for w in cdoc[0].get_text("words")]
+            finally:
+                cdoc.close()
+            self.assertIn("Figure 16", text)
+            self.assertNotIn("FFiigguurree", text)
+            self.assertNotIn("1166", text)
+            self.assertIn("2022", words)
+            self.assertIn("1100", words)
+
 
 if __name__ == "__main__":
     unittest.main()

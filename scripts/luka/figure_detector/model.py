@@ -293,6 +293,7 @@ class PageContext:
     profile: LanguageProfile = AUTO_PROFILE
     trace: list[str] = field(default_factory=list)
     running_heads: list[pymupdf.Rect] = field(default_factory=list)  # repeated heads/folios (running_heads.py)
+    repeated_rasters: list[pymupdf.Rect] = field(default_factory=list)  # repeated logos/watermarks (running_heads.py)
     small_vector_rejects: list[pymupdf.Rect] = field(default_factory=list)  # clusters rejected as too_small
     image_rects: list[pymupdf.Rect] = field(default_factory=list)  # every placed image (set by detect_raster_regions)
     main_text: list[pymupdf.Rect] | None = None  # main text blocks, filled on first use (main_text.main_text_rects)
@@ -321,6 +322,16 @@ class PageContext:
             return False
         covered = sum((rect & h).get_area() for h in self.running_heads)
         return covered >= 0.5 * rect.get_area()
+
+    def is_repeated_raster(self, rect: pymupdf.Rect) -> bool:
+        """True when `rect` matches a document-level repeated raster logo/watermark box."""
+        if not self.repeated_rasters or rect.is_empty:
+            return False
+        area = rect.get_area()
+        return any(
+            (rect & rr).get_area() >= 0.80 * area and (rect & rr).get_area() >= 0.80 * max(1.0, rr.get_area())
+            for rr in self.repeated_rasters
+        )
 
     def _table_paths_kwargs(self) -> dict:
         """Reuse `self.drawings` for `find_tables()` on private copies.

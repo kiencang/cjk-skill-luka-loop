@@ -1697,6 +1697,53 @@ def _extract_clipped_char_keys(pp, rsrcmgr: Any = None) -> dict[tuple[str, float
     except Exception:
         return {}
 
+
+def _find_faux_bold_duplicate_char_ids(chars: list[dict[str, Any]]) -> set[int]:
+    """Return `id(ch)` for faux-bold overprinted duplicate glyphs drawn at near-identical coordinates.
+
+    Many CJK PDFs simulate bold weight by painting the same glyph twice at `(x, y)` and `(x + 0..0.5, y)`.
+    PyMuPDF deduplicates these automatically; without this filter pdfplumber emits doubled strings such as
+    ``資資料料 特特－－1166``, breaking caption matching and figure merging. Using a proportional tolerance
+    (`min(1.0, 0.35 * char_dim)`) guarantees genuine repeated letters/digits (`"11"`, `"00"`, `"ll"`) whose
+    advance is >= 0.5 char width are never dropped.
+    """
+    if len(chars) < 2:
+        return set()
+    seen: dict[tuple[str, int, int], list[tuple[float, float]]] = {}
+    dup_ids: set[int] = set()
+    for ch in chars:
+        txt = ch.get("text")
+        if not txt or txt in ("\r", "\n"):
+            continue
+        x0 = float(ch.get("x0", 0.0))
+        top = float(ch.get("top", 0.0))
+        w = max(0.5, float(ch.get("x1", x0)) - x0)
+        h = max(0.5, float(ch.get("bottom", top)) - top)
+        tol_x = min(1.0, 0.35 * w)
+        tol_y = min(1.0, 0.35 * h)
+        gx = int(math.floor(x0))
+        gy = int(math.floor(top))
+        is_dup = False
+        for dgx in (-1, 0, 1):
+            for dgy in (-1, 0, 1):
+                bucket = seen.get((txt, gx + dgx, gy + dgy))
+                if not bucket:
+                    continue
+                for px0, ptop in bucket:
+                    if abs(x0 - px0) <= tol_x and abs(top - ptop) <= tol_y:
+                        is_dup = True
+                        break
+                if is_dup:
+                    break
+            if is_dup:
+                break
+        if is_dup:
+            dup_ids.add(id(ch))
+        else:
+            seen.setdefault((txt, gx, gy), []).append((x0, top))
+    return dup_ids
+
+
 class Page:
     """pdfplumber + pdftoppm + pypdf backed drop-in replacement for `pymupdf.Page`."""
 
@@ -1776,19 +1823,29 @@ class Page:
             except Exception:
                 rsrc = None
         clipped = _extract_clipped_char_keys(pp, rsrcmgr=rsrc)
-        if not clipped:
+        dup_ids = _find_faux_bold_duplicate_char_ids(pp.chars or [])
+        if not clipped and not dup_ids:
             self._filtered_pp_cache = pp
             return pp
         rem = dict(clipped)
+
         def _keep_obj(obj: dict[str, Any]) -> bool:
             if obj.get("object_type") != "char":
                 return True
-            key = (str(obj.get("text", "")), round(float(obj.get("x0", 0.0)) - dx, 1), round(float(obj.get("top", 0.0)) - dy, 1))
-            cnt = rem.get(key, 0)
-            if cnt > 0:
-                rem[key] = cnt - 1
+            if dup_ids and id(obj) in dup_ids:
                 return False
+            if rem:
+                key = (
+                    str(obj.get("text", "")),
+                    round(float(obj.get("x0", 0.0)) - dx, 1),
+                    round(float(obj.get("top", 0.0)) - dy, 1),
+                )
+                cnt = rem.get(key, 0)
+                if cnt > 0:
+                    rem[key] = cnt - 1
+                    return False
             return True
+
         self._filtered_pp_cache = pp.filter(_keep_obj)
         return self._filtered_pp_cache
 

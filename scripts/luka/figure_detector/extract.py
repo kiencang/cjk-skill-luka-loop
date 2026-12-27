@@ -49,7 +49,14 @@ from .pipeline import (
     _run_page_pipeline,
     unrotated_page,
 )
-from .running_heads import EdgeLine, find_running_heads, page_edge_lines
+from .running_heads import (
+    EdgeLine,
+    PageImageBox,
+    find_repeated_rasters,
+    find_running_heads,
+    page_edge_lines,
+    page_image_boxes,
+)
 from .text import (
     _clean_text,
 )
@@ -197,17 +204,28 @@ def _mp_close_worker() -> None:
 _MP_BATCH_PAGES = 4
 
 
-def _mp_edge_lines(page_indices: list[int]) -> list[list[tuple[str, str, str, tuple[float, float, float, float]]]]:
-    out: list[list[tuple[str, str, str, tuple[float, float, float, float]]]] = []
+def _mp_edge_lines(
+    page_indices: list[int],
+) -> tuple[
+    list[list[tuple[str, str, str, tuple[float, float, float, float]]]],
+    list[list[tuple[tuple[float, float, float, float], float, float]]],
+]:
+    out_edges: list[list[tuple[str, str, str, tuple[float, float, float, float]]]] = []
+    out_imgs: list[list[tuple[tuple[float, float, float, float], float, float]]] = []
     for idx in page_indices:
         page = _MP_DOC[idx]
         with unrotated_page(page):
             els = page_edge_lines(page)
-        out.append([
+            ibs = page_image_boxes(page)
+        out_edges.append([
             (el.side, el.key, el.text, (float(el.rect.x0), float(el.rect.y0), float(el.rect.x1), float(el.rect.y1)))
             for el in els
         ])
-    return out
+        out_imgs.append([
+            ((float(ib.rect.x0), float(ib.rect.y0), float(ib.rect.x1), float(ib.rect.y1)), ib.pw, ib.ph)
+            for ib in ibs
+        ])
+    return out_edges, out_imgs
 
 
 def _mp_extract_chunk(
@@ -218,6 +236,7 @@ def _mp_extract_chunk(
     write_meta: bool,
     max_figures: int = 0,
     lang: str = "auto",
+    rep_rasters_chunk: list[list[tuple[float, float, float, float]]] | None = None,
 ) -> tuple[list[tuple[int, bool, bool, list[str], list[dict], list[str]]], int | None]:
     import pymupdf as active_fitz
     out_dir = Path(out_dir_str)
@@ -225,7 +244,8 @@ def _mp_extract_chunk(
     results: list[tuple[int, bool, bool, list[str], list[dict], list[str]]] = []
     rendered_in_batch = 0
     hit_cap_pno: int | None = None
-    for idx, head_tuples in zip(page_indices, heads_chunk):
+    rr_list = rep_rasters_chunk if rep_rasters_chunk is not None else [[] for _ in page_indices]
+    for idx, head_tuples, rep_tuples in zip(page_indices, heads_chunk, rr_list):
         pno = idx + 1
         page = _MP_DOC[idx]
         heavy = heavy_page_content_bytes(page)
@@ -234,8 +254,12 @@ def _mp_extract_chunk(
             results.append((pno, False, True, [], [], [heavy_page_warning(pno, heavy)]))
             continue
         rheads = [active_fitz.Rect(*t) for t in head_tuples]
+        rrasters = [active_fitz.Rect(*t) for t in rep_tuples]
         with unrotated_page(page) as to_display:
-            ctx, candidates, is_scanned = _run_page_pipeline(page, running_heads=rheads, profile=profile)
+            pipe_kwargs = {"running_heads": rheads, "profile": profile}
+            if rrasters:
+                pipe_kwargs["repeated_rasters"] = rrasters
+            ctx, candidates, is_scanned = _run_page_pipeline(page, **pipe_kwargs)
             table_bboxes: list[active_fitz.Rect] = []
             if write_meta and any(c.caption_idx is None for c in candidates):
                 table_bboxes = [t.rect for t in ctx.get_page_tables()]
@@ -339,17 +363,25 @@ def _extract_images_parallel(
                         initargs=(str(pdf_path), use_compat, luka_root),
                     )
                 )
-            # Pass 1: edge_lines in parallel (warms per-worker Document/Page caches)
+            # Pass 1: edge_lines & image boxes in parallel (warms per-worker Document/Page caches)
             futs1 = [(ch, ex.submit(_mp_edge_lines, ch)) for ex, ch in zip(executors, chunks)]
             raw_edges: list[list[tuple[str, str, str, tuple[float, float, float, float]]]] = [[] for _ in range(total_pages)]
+            raw_imgs: list[list[tuple[tuple[float, float, float, float], float, float]]] = [[] for _ in range(total_pages)]
             for ch, fut in futs1:
-                for idx, pg_els in zip(ch, fut.result()):
+                ch_edges, ch_imgs = fut.result()
+                for idx, pg_els, pg_ibs in zip(ch, ch_edges, ch_imgs):
                     raw_edges[idx] = pg_els
+                    raw_imgs[idx] = pg_ibs
             edge_lines = [
                 [EdgeLine(side, pat, txt, pymupdf.Rect(*bb)) for side, pat, txt, bb in pg_els]
                 for pg_els in raw_edges
             ]
+            img_boxes = [
+                [PageImageBox(pymupdf.Rect(*bb), pw, ph) for bb, pw, ph in pg_ibs]
+                for pg_ibs in raw_imgs
+            ]
             running_heads = find_running_heads(edge_lines)
+            repeated_rasters = find_repeated_rasters(img_boxes)
 
             # Pass 2: submit small batches to each persistent worker so max_figures stops extraction early.
             pending_batches: list[list[list[int]]] = [
@@ -367,6 +399,10 @@ def _extract_images_parallel(
                     [(float(r.x0), float(r.y0), float(r.x1), float(r.y1)) for r in running_heads[idx]]
                     for idx in batch
                 ]
+                rep_batch = [
+                    [(float(r.x0), float(r.y0), float(r.x1), float(r.y1)) for r in repeated_rasters[idx]]
+                    for idx in batch
+                ]
                 remaining = max(1, max_figures - running_total) if max_figures > 0 else 0
                 fut = executors[w_idx].submit(
                     _mp_extract_chunk,
@@ -377,6 +413,7 @@ def _extract_images_parallel(
                     write_meta,
                     remaining,
                     lang,
+                    rep_batch,
                 )
                 in_flight[fut] = w_idx
 
@@ -524,10 +561,13 @@ def extract_images(
                 saved, scanned_pages, manifest_items, manual_crop_pages = [], [], [], []
         if not used_parallel:
             edge_lines = []
+            img_boxes = []
             for page in doc:
                 with unrotated_page(page):
                     edge_lines.append(page_edge_lines(page))
+                    img_boxes.append(page_image_boxes(page))
             running_heads = find_running_heads(edge_lines)
+            repeated_rasters = find_repeated_rasters(img_boxes)
 
             for pno, page in enumerate(doc, 1):
                 heavy = heavy_page_content_bytes(page)
@@ -537,9 +577,10 @@ def extract_images(
                     continue
                 # Detect (and read every text/table fact) on the unrotated page, then render on the displayed page.
                 with unrotated_page(page) as to_display:
-                    ctx, candidates, is_scanned = _run_page_pipeline(
-                        page, running_heads=running_heads[pno - 1], profile=profile
-                    )
+                    pipe_kwargs = {"running_heads": running_heads[pno - 1], "profile": profile}
+                    if repeated_rasters[pno - 1]:
+                        pipe_kwargs["repeated_rasters"] = repeated_rasters[pno - 1]
+                    ctx, candidates, is_scanned = _run_page_pipeline(page, **pipe_kwargs)
                     table_bboxes: list[pymupdf.Rect] = []
                     if write_meta and any(c.caption_idx is None for c in candidates):
                         table_bboxes = [t.rect for t in ctx.get_page_tables()]
