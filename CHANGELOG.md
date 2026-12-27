@@ -2,6 +2,16 @@
 
 Phiên bản hiện tại của Skill ghi trong tệp [version.txt](./version.txt). Bản phát hành đầy đủ xem tại [GitHub Releases](https://github.com/kiencang/cjk-skill-luka-loop/releases).
 
+## [0.3.7] - 2026-12-28
+- **Tách riêng 3 hồ sơ tách hình cô lập cho tiếng Trung, tiếng Nhật và tiếng Hàn (cùng chế độ tự động cho bản scan/đa ngữ):** trên cùng lõi hình học chung, bộ tách hình tự động kích hoạt đúng hồ sơ theo ngôn ngữ phát hiện từ thân bài (kiểm chứng 66/66 tài liệu nhận đúng hồ sơ 100%), giúp tinh chỉnh quy tắc riêng cho một ngôn ngữ mà không gây ảnh hưởng chéo sang hai ngôn ngữ còn lại.
+- **Khắc phục lỗi bộ dự phòng (dùng trên Gemini Task) làm mất đường trục nét mảnh trên PDF có lề xén in ấn (`CropBox`):** các đường kẻ trục dọc và ngang thuần vector nay được giữ trọn thay vì bị bỏ sót, khôi phục đầy đủ khung và nửa dưới các biểu đồ thống kê (như loạt báo cáo `KOSTAT`) ngang bằng với PyMuPDF.
+- **Lọc sạch hơn các thành phần trang trí, rìa trang và lát bảng bị nhận nhầm thành hình:** tự động loại bỏ nền dải ngang ghép lớp, thẻ tai chương dọc sát mép trang (`第2章`, `第3部`, `제1편`), băng chạy đầu trang tràn lề, hộp tiêu đề mục màu nhiều dòng, cột bảng đơn lẻ tách rời, bảng chữ thập đơn giản và dòng mục lục hình có dấu chấm dẫn — giảm mạnh hình giả trên sách in và sách trắng mà vẫn giữ trọn biểu đồ thật.
+- **Tinh chỉnh chuyên sâu từng ngôn ngữ sau khi soi trực tiếp 150 hình trích từ 64 cuốn sách thực tế:**
+  - **Tiếng Nhật:** nhận diện đầy đủ 5 dạng chú thích sách trắng bổ sung (`第 I-2-2-7 図`, `第1-3-8参考1図`, `コラム３－１－３図`/`【コラム２－２図…】`, `3-2-4-1図`/`5-5-7図`, `資料 特-6`); lọc bảng số liệu thuần gắn nhãn `図表` để dựng bảng HTML sạch thay vì cắt làm ảnh (kéo độ khớp PyMuPDF/dự phòng trên sách trắng CNTT Nhật đạt 100%); giữ trọn nhãn khảo sát dài ở mép trái biểu đồ thanh ngang.
+  - **Tiếng Hàn:** hiệu chuẩn cách đếm mật độ chữ Hangul theo cấu trúc ngôn ngữ Hàn; nhận diện chú thích phụ lục `부록 그림`/`부록 표`; chặn hút nhầm đuôi câu liệt kê có ngoặc đóng lẻ ở mép trên ảnh.
+  - **Tiếng Trung:** hỗ trợ gạch nối Unicode (`‐`/`‑`) trong mã số hình, nối được chú thích đặt trên qua hàng tiểu đề mục `a) … b) …` để giữ liền các tiểu hình cùng khung, và hút trọn phần chú giải nằm bên phải có ô màu.
+- Kiểm chứng trên 66 tài liệu PDF Trung–Nhật–Hàn (2.023 trang × 2 bộ tách hình) và đối chiếu trực tiếp bằng mắt 150 hình trích từ 64 cuốn sách: 0 lỗi, 0 quá giờ, toàn bộ 447 test đơn vị và bản gộp đạt 100%.
+
 ## [0.3.6] - 2026-12-26
 - **Nối đúng chú thích cho biểu đồ đóng khung (có tên hình nằm bên trong viền trên/dưới):** khi hai biểu đồ đóng khung đặt cạnh nhau (như `図表Ⅰ-1-2-7` và `図表Ⅰ-1-2-8` trong sách trắng CNTT Nhật Bản), mỗi khung nay giữ đúng chú thích bên trong mình thay vì bỏ trống `caption` hoặc để khung bên trái nhận nhầm chú thích của khung bên phải; nhờ vậy Agent không còn bị đánh lừa đảo vị trí hai hình khi dựng HTML.
 - **Giảm cảnh báo giả ở bước Auto-QA kiểm tra ngoặc CJK (`「」`/`『』`/`《》`):** không còn báo nhầm các tên sản phẩm/mô hình bằng chữ Latin nằm lồng trực tiếp trong tiêu đề bài báo tiếng Nhật/Trung giữ nguyên văn ở chú thích chân trang (như `OpenAI「Operator」を発表`, `案内ロボット「ugo」と生成AI「tsuzumi」`), trong khi vẫn chặn chặt mọi ngoặc CJK bị sót quanh chữ tiếng Việt.
