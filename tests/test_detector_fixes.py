@@ -965,7 +965,7 @@ class TestPageBudget(unittest.TestCase):
 
         orig_run = pipe._run_page_pipeline
 
-        def timed_out_pipeline(p, cfg=DetectorConfig(), running_heads=None):
+        def timed_out_pipeline(p, cfg=DetectorConfig(), running_heads=None, profile=None):
             ticks = iter([0.0, 31.0])
             cur = [0.0]
 
@@ -976,7 +976,7 @@ class TestPageBudget(unittest.TestCase):
                     pass
                 return cur[0]
 
-            return orig_run(p, cfg=cfg, running_heads=running_heads, clock=clk)
+            return orig_run(p, cfg=cfg, running_heads=running_heads, clock=clk, profile=profile)
 
         out_dir = tmp / "out"
         out_buf, err_buf = io.StringIO(), io.StringIO()

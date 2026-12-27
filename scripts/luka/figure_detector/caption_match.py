@@ -8,9 +8,10 @@ from .geometry import (
 )
 from .model import (
     _SUBPANEL_LABEL_RE,
-    _TICK_TOKEN_RE,
+    AUTO_PROFILE,
     DEFAULT_CONFIG,
     DetectorConfig,
+    LanguageProfile,
     PageContext,
     TextBlock,
     pymupdf,
@@ -22,10 +23,18 @@ from .text import (
 
 
 def _is_inner_caption(rect: pymupdf.Rect, cr: pymupdf.Rect) -> bool:
-    """Return True when `cr` sits inside the top or bottom banner of a framed figure/table card `rect`."""
+    """Return True when `cr` sits inside the top or bottom banner of a framed figure/table card `rect`.
+
+    Rejects thin caption-pill boxes (`rect.height < 75 pt`) that only wrap the caption itself, and
+    caps the top/bottom banner band at `min(56, 0.28 * rect.height)` so page-tall prose backdrops
+    cannot claim a mid-page caption. Does not cap `cr.height` because PyMuPDF sometimes merges a
+    top inner caption with axis ticks directly underneath it inside the same text block.
+    """
     if (rect & cr).get_area() < 0.65 * max(1.0, cr.get_area()):
         return False
-    band = max(48.0, 0.30 * rect.height)
+    if rect.height < 75.0:
+        return False
+    band = min(56.0, 0.28 * rect.height)
     return cr.y0 <= rect.y0 + band or cr.y1 >= rect.y1 - band
 
 
@@ -36,6 +45,7 @@ def _match_caption_scored(
     excluded: set[int] | None = None,
     cfg: DetectorConfig = DEFAULT_CONFIG,
     allow_side: bool = True,
+    profile: LanguageProfile = AUTO_PROFILE,
 ) -> tuple[int | None, str, float]:
     """Return `(best_caption_idx, placement_side, distance_score)` for `rect`."""
     best_idx: int | None = None
@@ -104,14 +114,14 @@ def _match_caption_scored(
                     and _horiz_overlap(tb.rect, span) >= 10.0
                     and rect.y1 - 2.0 <= tb.rect.y0
                     and tb.rect.y1 <= cr.y0 + 2.0
-                    and _is_short_axis_label(tb)
+                    and _is_short_axis_label(tb, profile=profile)
                 ):
                     max_axis_y1 = max(max_axis_y1, tb.rect.y1)
                 # A short label line is not a blocker; a table caption ("TABLE VI / QUEUE RANKING ...")
                 # still is, however short (DocLayNet 1504.02490 p8)
                 if (
                     tb.word_count < 4
-                    or _is_short_axis_label(tb)
+                    or _is_short_axis_label(tb, profile=profile)
                     or (
                         tb.kind == "text"
                         and tb.word_count <= cfg.caption_blocker_max_label_words
@@ -119,12 +129,16 @@ def _match_caption_scored(
                     )
                 ):
                     continue
+                sub_ref = span if profile.above_caption_subtitle_span_overlap else cr
                 if (
                     cr.y1 <= rect.y0
                     and 0.0 <= tb.rect.y0 - cr.y1 <= 10.0
-                    and (tb.word_count <= 14 or (tb.rows <= 2 and tb.word_count <= 32))
+                    and (
+                        tb.word_count <= 14
+                        or (tb.rows <= 2 and tb.word_count <= profile.above_caption_subtitle_max_words)
+                    )
                     and tb.rect.height <= 26.0
-                    and _horiz_overlap(tb.rect, cr) >= 20.0
+                    and _horiz_overlap(tb.rect, sub_ref) >= 20.0
                 ):
                     continue
                 if _horiz_overlap(tb.rect, span) >= 20.0 and (
@@ -149,9 +163,12 @@ def _match_caption(
     text_blocks: list[TextBlock],
     cfg: DetectorConfig = DEFAULT_CONFIG,
     allow_side: bool = True,
+    profile: LanguageProfile = AUTO_PROFILE,
 ) -> int | None:
     """Find the most likely figure caption belonging to `rect`, if any."""
-    idx, _, _ = _match_caption_scored(rect, fig_captions, text_blocks, cfg=cfg, allow_side=allow_side)
+    idx, _, _ = _match_caption_scored(
+        rect, fig_captions, text_blocks, cfg=cfg, allow_side=allow_side, profile=profile
+    )
     return idx
 
 
@@ -256,7 +273,7 @@ def _row_aligned_text_indices(
         if not tokens or len(cleaned) <= 4 or all(len(tok) <= 2 for tok in tokens):
             continue
         if len(tokens) <= 4 and all(
-            _TICK_TOKEN_RE.match(tok) or _SUBPANEL_LABEL_RE.match(tok) for tok in tokens
+            AUTO_PROFILE.tick_token_rx.match(tok) or _SUBPANEL_LABEL_RE.match(tok) for tok in tokens
         ):
             continue
         vert_nested = (

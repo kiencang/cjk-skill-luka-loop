@@ -7,8 +7,27 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from cjk_text import CJK_CHARS_PER_WORD, CJK_FILENAME_CHARS, CJK_RX
+from cjk_text import CJK_RX
 from image_ops import ensure_pymupdf
+
+from .lang_profiles import (  # noqa: F401 - re-exported for callers & tests
+    AUTO_PROFILE,
+    JA_PROFILE,
+    KO_PROFILE,
+    ZH_PROFILE,
+    LanguageProfile,
+    _CJK_PROSE_AFTER_EN_LABEL_RE,
+    _KO_FIG_CAPTION_RE,
+    _KO_PROSE_AFTER_NUM_RE,
+    _KO_TAB_CAPTION_RE,
+    _SECTION_HEADING_RE,
+    _TICK_TOKEN_RE,
+    _ZH_FIG_CAPTION_RE,
+    _ZH_PROSE_AFTER_NUM_RE,
+    _ZH_TAB_CAPTION_RE,
+    count_words_auto,
+    get_language_profile,
+)
 
 
 class _LazyPyMuPDF:
@@ -173,100 +192,6 @@ _TAB_CAPTION_RE = re.compile(
     r"(?i:tables?\.?|tabs?\.?|bảng)"
     rf"{_CAPTION_ID_BODY}{_CAPTION_BOUNDARY}"
 )
-def _wrap_optional_brackets(body: str) -> str:
-    """Allow an optional matching pair of CJK or ASCII brackets around a caption label."""
-    pairs = (
-        (r"<", r">"),
-        (r"\[", r"\]"),
-        (r"（", r"）"),
-        (r"\(", r"\)"),
-        (r"〈", r"〉"),
-        (r"《", r"》"),
-        (r"【", r"】"),
-        (r"［", r"］"),
-    )
-    alts = [rf"{op}\s*{body}\s*{cl}" for op, cl in pairs]
-    alts.append(body)
-    return rf"^(?:{'|'.join(alts)})"
-
-
-# Chinese & Japanese captions: 图1, 圖 2-3, 图１．２, 图一, 图（二）, 附图3, 续表2, 図1, 図-1, （図１）,
-# 第１－１－１図, 付図1-1, 図表1, 図表Ⅰ-1-2-9, 写真1, 写真：…. The title may follow with or without a space,
-# so the boundary is "no further digit".
-_CJK_NUM_SEQ = r"[0-9０-９]+(?:\s*[.\-．－–—−·・][0-9０-９]+)*[a-zA-Z]?"
-_CJK_ALPHA_NUM = rf"[A-Z][.\-．－–—−]?{_CJK_NUM_SEQ}"
-_CJK_ROMAN_NUM = (
-    r"(?:[Ⅰ-Ⅻⅰ-ⅻ]+|(?:(?i:x?i{1,3}|x?iv|x?vi{0,3}|ix|x))(?![A-Za-z]))"
-    rf"(?:\s*[.\-．－–—−·・]\s*{_CJK_NUM_SEQ})?"
-)
-_ZH_CAPTION_ID = (
-    rf"(?:\s*[\-－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
-    r"|\s*[一二三四五六七八九十百〇]+"
-    r"|\s*[（(]\s*(?:[0-9０-９]+|[一二三四五六七八九十]+)\s*[）)])"
-    r"(?![0-9０-９])"
-)
-_ZH_FIG_BODY = (
-    rf"(?:(?:附|付|补|補|续|續|参考)?(?:図表|[图圖図]|写真){_ZH_CAPTION_ID}"
-    r"|(?:参考)?写真\s*[:：](?=\s*\S)"
-    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*(?:図表|図|写真)"
-    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?)"
-)
-_ZH_TAB_BODY = (
-    rf"(?:(?:附|付|补|補|续|續|参考)?表{_ZH_CAPTION_ID}"
-    rf"|(?:附|付|补|補)?第\s*(?:{_CJK_NUM_SEQ}|[一二三四五六七八九十百〇]+)\s*表"
-    r"(?:\s*[（(]\s*[0-9０-９a-zA-Z]+\s*[）)])?)"
-)
-_ZH_FIG_CAPTION_RE = re.compile(_wrap_optional_brackets(_ZH_FIG_BODY))
-_ZH_TAB_CAPTION_RE = re.compile(_wrap_optional_brackets(_ZH_TAB_BODY))
-# Running prose citing a figure or table in Chinese ("图1所示", "图2中可以看出", "表3表明", "图1和图2")
-# or Japanese ("図1は、…", "表1の推計結果", "図3によると", "図10のように", "図5同様に").
-_ZH_PROSE_AFTER_NUM_RE = re.compile(
-    r"^(?:\s*[）\)\]］】》〉]"
-    r"|\s*(?:所示|显示|顯示|表明|说明|說明|可见|可見|可以看出|给出|給出|列出|展示|反映|描述|对比|對比|比较|比較"
-    r"|统计[了出着]|統計[了出着]|归纳[了出着]|歸納[了出着]|总结[了出着]|總結[了出着]|汇总[了出着]|匯總[了出着]"
-    r"|绘制[了出着]|繪製[了出着]|描绘[了出着]|描繪[了出着]|呈现[了出着]|呈現[了出着]|揭示[了出着]|记录[了出着]|記錄[了出着]"
-    r"|报告[了出着]|報告[了出着])"
-    r"|(?:中|为|為|是|和|与|與|及|或|的|、|，|,|。|；|;)"
-    r"|(?:は|が|を|に|の|で|と|も|へ|から|より|まで)"
-    r"|\s*(?:は[、，,\s]|では|には|とは|への|での|との|において|における|によると|によれば"
-    r"|に対して|について|に関して|のように|の様に|と同様に|同様に|に示す|を示す|に示|を示"
-    r"|参照|を見|の通り|のとおり|および|及び|と図|と表)"
-    r"|\s+(?:(?:に|を|が|の|で|へ)(?=[㐀-䶿一-鿿ァ-ヺA-Za-z])|は(?=[㐀-䶿一-鿿ァ-ヺ])))"
-)
-# Korean captions: 그림 1, <그림 1>, [그림 3-1], [그림 I - 1], 표 1, <표 2-1>, <표 II - 1>, 표 ⅰ - 1, 도표 1, 사진 1, 부도/부표.
-_KO_CAPTION_ID = (
-    rf"\s*[\-－–—−]?\s*(?:{_CJK_NUM_SEQ}|{_CJK_ALPHA_NUM}|{_CJK_ROMAN_NUM})"
-    r"(?![0-9０-９])"
-)
-_KO_FIG_CAPTION_RE = re.compile(_wrap_optional_brackets(rf"(?:그림|도표|사진|부도){_KO_CAPTION_ID}"))
-_KO_TAB_CAPTION_RE = re.compile(_wrap_optional_brackets(rf"(?:표|부표){_KO_CAPTION_ID}"))
-# Korean postpositional particles (조사) attach directly with no space; after whitespace only multi-char
-# prose-reference cues disqualify a caption so titles starting with 가/의/이/로 (e.g. "<표 3-1> 가격제도") pass.
-_KO_PROSE_AFTER_NUM_RE = re.compile(
-    r"^(?:\s*[）\)\]］】》〉]"
-    r"|(?:은|는|이|가|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|처럼|보다|이나|나|이며|며|이고|고|인지|은지|는지)"
-    r"|[,，。]\s*$|[,，]\s+\S"
-    r"|\s+(?:및|참조(?:\s|$|\.)|과\s*같|와\s*같|을\s*보|를\s*보|에서\s*볼|에\s*나타|에\s*따르면|에\s*제시))"
-)
-# CJK prose immediately following an English label ("Fig. 12 に移動の軌跡を…", "Fig. 1은 …", "Fig. 2显示…").
-# Single-char spaced particles only match before Kanji/Katakana/punctuation so Japanese titles like
-# "Fig. 1 はりの曲げ応力分布" or "Fig. 1 より高い精度" and Chinese "Fig. 1 中国经济" still pass.
-_CJK_PROSE_AFTER_EN_LABEL_RE = re.compile(
-    r"^(?:\s*[）\]］】》〉]"
-    r"|\s*(?:所示|显示|顯示|表明|说明|說明|可见|可見|可以看出|给出|給出|列出|展示|反映|描述|对比|對比|比较|比較"
-    r"|统计[了出着]|統計[了出着]|归纳[了出着]|歸納[了出着]|总结[了出着]|總結[了出着]|汇总[了出着]|匯總[了出着]"
-    r"|绘制[了出着]|繪製[了出着]|描绘[了出着]|描繪[了出着]|呈现[了出着]|呈現[了出着]|揭示[了出着]|记录[了出着]|記錄[了出着]"
-    r"|报告[了出着]|報告[了出着])"
-    r"|(?:中|为|為|是|和|与|與|及|或|的|、|，|。|；)"
-    r"|(?:は|が|を|に|の|で|と|も|へ|から|より|まで)"
-    r"|\s+(?:(?:に|を|が|の|で|へ)(?=[㐀-䶿一-鿿ァ-ヺ])"
-    r"|は(?=[、，,\s㐀-䶿一-鿿ァ-ヺ])"
-    r"|では|には|とは|への|での|との|において|における|によると|によれば|より得られ|より分か|より明ら"
-    r"|に対して|について|に関して|のように|の様に|と同様に|同様に|に示す|を示す|に示|を示"
-    r"|参照|を見|の通り|のとおり|および|及び)"
-    r"|(?:은|는|이|가|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|처럼|보다|이나|나|이며|며|이고|고|인지|은지|는지)"
-    r"|\s+(?:및|참조(?:\s|$|\.)|과\s*같|와\s*같|을\s*보|를\s*보|에서\s*볼|에\s*나타|에\s*따르면|에\s*제시))"
-)
 _PROSE_AFTER_NUM_RE = re.compile(
     r"^\s+(?:shows|illustrates|presents|depicts|demonstrates|summarizes|compares|contrasts|displays|"
     r"indicates|lists|provides|gives|reports|reveals|confirms|suggests|highlights|describes|details|"
@@ -295,33 +220,13 @@ _SUBPANEL_LABEL_RE = re.compile(
     r"^(?:[（(][a-zA-Z0-9０-９]{1,2}[）)]|[a-zA-Z]\)\s|[①-⑳])"
 )
 _NUMERIC_TOKEN_RE = re.compile(r"^[($€£¥+\-−±≈~<>≤≥]?\d[\d,./:%×x^eE+\-–—]*[)%°]?$|^(?:n/a|na|-|—|–)$", re.IGNORECASE)
-_TICK_TOKEN_RE = re.compile(
-    r"^[($€£¥+\-−±]?\d[\d,./:%^eE+\-]*[)%°]?$"
-    r"|^\d+(?:[.,]\d+)?(?:年(?:\d+月)?|年度|月|日|四半期|期|[億万千百]?円|万人|人|件|社|台|％|倍|ポイント|Tbps|Gbps|Mbps|ppm|℃|년(?:\d+월)?|월|일|원|명|건)$"
-    r"|^\([a-zA-Z0-9]{1,2}\)$|^[xyztrfkpqvnmXYZT]$"
-)
-_SECTION_HEADING_RE = re.compile(
-    r"^(?:(?:\d+(?:\.\d+)*\.?|[IVXLCDM]+\.)\s+[A-Z][a-zA-Z]{2,}"
-    rf"|\d+\.\d+\.\d+(?:\.\d+)*\.?\s+[{CJK_FILENAME_CHARS}]"
-    r"|第\s*[0-9０-９一二三四五六七八九十百]+\s*[章節节編部篇]"
-    r"|[一二三四五六七八九十]{1,3}、\s*\S{3,}"
-    r"|(?:摘要|引言|前言|绪论|结论|参考文献|致谢|附录|はじめに|おわりに|まとめ|付録|要旨|서론|결론|참고문헌|부록|요약)(?:\s|$)"
-    r"|(?:Abstract|Introduction|Conclusion|References|Appendix|Methods|Results|Discussion)\b)"
-)
 
-
-# Chinese has no spaces between words: a run of CJK characters counts as one word per CJK_CHARS_PER_WORD characters
-# (cjk_text.py). Text without CJK keeps the plain whitespace word count.
 _CJK_CHAR_RE = CJK_RX
 
 
 def count_words(text: str) -> int:
-    """Words in `text`: whitespace tokens, with CJK characters counted as words of `CJK_CHARS_PER_WORD` characters."""
-    cjk = len(_CJK_CHAR_RE.findall(text))
-    if not cjk:
-        return len(text.split())
-    latin = len(_CJK_CHAR_RE.sub(" ", text).split())
-    return latin + max(1, round(cjk / CJK_CHARS_PER_WORD))
+    """Words in `text`: spaceless ratio for Han/Kana, whitespace eojeols for Hangul-only and Latin text."""
+    return count_words_auto(text)
 
 
 def cjk_fraction(text: str) -> float:
@@ -385,6 +290,7 @@ class PageContext:
     word_rects: list[pymupdf.Rect]
     drawings: list[dict]
     separator_rules: list[pymupdf.Rect]
+    profile: LanguageProfile = AUTO_PROFILE
     trace: list[str] = field(default_factory=list)
     running_heads: list[pymupdf.Rect] = field(default_factory=list)  # repeated heads/folios (running_heads.py)
     small_vector_rejects: list[pymupdf.Rect] = field(default_factory=list)  # clusters rejected as too_small

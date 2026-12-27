@@ -37,6 +37,7 @@ from .model import (
     PageContext,
     TextBlock,
     _ensure_pymupdf,
+    get_language_profile,
     heavy_page_content_bytes,
     heavy_page_warning,
     pymupdf,
@@ -216,9 +217,11 @@ def _mp_extract_chunk(
     dpi: int,
     write_meta: bool,
     max_figures: int = 0,
+    lang: str = "auto",
 ) -> tuple[list[tuple[int, bool, bool, list[str], list[dict], list[str]]], int | None]:
     import pymupdf as active_fitz
     out_dir = Path(out_dir_str)
+    profile = get_language_profile(lang)
     results: list[tuple[int, bool, bool, list[str], list[dict], list[str]]] = []
     rendered_in_batch = 0
     hit_cap_pno: int | None = None
@@ -232,7 +235,7 @@ def _mp_extract_chunk(
             continue
         rheads = [active_fitz.Rect(*t) for t in head_tuples]
         with unrotated_page(page) as to_display:
-            ctx, candidates, is_scanned = _run_page_pipeline(page, running_heads=rheads)
+            ctx, candidates, is_scanned = _run_page_pipeline(page, running_heads=rheads, profile=profile)
             table_bboxes: list[active_fitz.Rect] = []
             if write_meta and any(c.caption_idx is None for c in candidates):
                 table_bboxes = [t.rect for t in ctx.get_page_tables()]
@@ -314,6 +317,7 @@ def _extract_images_parallel(
     max_figures: int,
     num_workers: int,
     use_compat: bool,
+    lang: str = "auto",
 ) -> tuple[list[Path], list[int], list[dict], list[int]]:
     luka_root = str(Path(__file__).resolve().parent.parent)
     # Partition 0..total_pages-1 with strided assignment so dense/sparse chapters balance evenly
@@ -372,6 +376,7 @@ def _extract_images_parallel(
                     dpi,
                     write_meta,
                     remaining,
+                    lang,
                 )
                 in_flight[fut] = w_idx
 
@@ -459,6 +464,7 @@ def extract_images(
     max_pages: int = MAX_PDF_PAGES,
     max_figures: int = MAX_EXTRACTED_FIGURES,
     workers: int = 0,
+    lang: str = "auto",
 ) -> list[Path]:
     """Phase 6: Render every detected bitmap or vector figure region in `pdf_path` to PNG."""
     _ensure_pymupdf()
@@ -490,6 +496,8 @@ def extract_images(
 
         created_out_dir = not safe_out_dir.exists()
         safe_out_dir.mkdir(parents=True, exist_ok=True)
+        detected_language = detect_cjk_language(doc, skip_page=lambda p: bool(heavy_page_content_bytes(p)))
+        profile = get_language_profile(lang if lang != "auto" else detected_language)
         use_compat = _is_compat_backend()
         num_workers = _resolve_worker_count(total_pages, workers, use_compat)
         used_parallel = False
@@ -505,6 +513,7 @@ def extract_images(
                     max_figures,
                     num_workers,
                     use_compat,
+                    profile.name,
                 )
                 used_parallel = True
             except ValueError:
@@ -528,7 +537,9 @@ def extract_images(
                     continue
                 # Detect (and read every text/table fact) on the unrotated page, then render on the displayed page.
                 with unrotated_page(page) as to_display:
-                    ctx, candidates, is_scanned = _run_page_pipeline(page, running_heads=running_heads[pno - 1])
+                    ctx, candidates, is_scanned = _run_page_pipeline(
+                        page, running_heads=running_heads[pno - 1], profile=profile
+                    )
                     table_bboxes: list[pymupdf.Rect] = []
                     if write_meta and any(c.caption_idx is None for c in candidates):
                         table_bboxes = [t.rect for t in ctx.get_page_tables()]
@@ -601,8 +612,6 @@ def extract_images(
                                 "context": meta["context"],
                             }
                         )
-
-        detected_language = detect_cjk_language(doc, skip_page=lambda p: bool(heavy_page_content_bytes(p)))
 
     print(f"Extracted {len(saved)} figures -> {safe_out_dir}")
     guide = TRANSLATION_GUIDE_BY_LANG.get(detected_language)

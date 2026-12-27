@@ -28,6 +28,14 @@ from __future__ import annotations
 
 from .captions import link_captions
 from .extract import extract_images
+from .lang_profiles import (
+    AUTO_PROFILE,
+    JA_PROFILE,
+    KO_PROFILE,
+    ZH_PROFILE,
+    LanguageProfile,
+    get_language_profile,
+)
 from .merge import merge_candidates
 from .model import (
     DEFAULT_CONFIG,
@@ -45,10 +53,15 @@ from .text import _classify_text_block, _clean_text, _split_dict_block, analyze_
 from .vector import detect_vector_regions
 
 __all__ = [
+    "AUTO_PROFILE",
     "DEFAULT_CONFIG",
+    "JA_PROFILE",
+    "KO_PROFILE",
+    "ZH_PROFILE",
     "CandidateBox",
     "DetectorConfig",
     "FilterDecision",
+    "LanguageProfile",
     "PageContext",
     "PageTableInfo",
     "TextBlock",
@@ -62,6 +75,7 @@ __all__ = [
     "detect_raster_regions",
     "detect_vector_regions",
     "extract_images",
+    "get_language_profile",
     "link_captions",
     "merge_candidates",
 ]

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import math
-import re
 import sys
 from functools import cached_property
 
 from .caption_match import (
+    _is_inner_caption,
     _match_caption,
     _match_caption_scored,
 )
@@ -27,13 +27,11 @@ from .geometry import (
 )
 from .model import (
     _NUMERIC_TOKEN_RE,
-    _TICK_TOKEN_RE,
     DEFAULT_CONFIG,
     DetectorConfig,
     FilterDecision,
     PageContext,
     PageTableInfo,
-    count_words,
     pymupdf,
 )
 from .text import (
@@ -44,10 +42,6 @@ from .text import (
 
 
 _WORD_BAND_PT = 16.0
-_CHART_FOOTER_NOTE_RE = re.compile(
-    r"^(?:[※＊*]\s*\d*|注\s*[：:.\d]|註\s*[：:.\d]|[（(]?\s*(?:出典|出所|資料|来源|資料來源|출처|Source|Note)\s*[）):：])",
-    re.IGNORECASE,
-)
 
 
 def _build_word_bands(word_rects: list[pymupdf.Rect]) -> dict[int, list[tuple[float, float, pymupdf.Rect]]]:
@@ -306,7 +300,7 @@ class _ClusterFeatures:
     def has_fig_cap(self) -> bool:
         """A figure caption sits below/above the cluster, or inside its top/bottom banner (framed figure card)."""
         cap_idx, cap_side, _ = _match_caption_scored(
-            self.rect, self.ctx.fig_captions, self.ctx.text_blocks, cfg=self.cfg
+            self.rect, self.ctx.fig_captions, self.ctx.text_blocks, cfg=self.cfg, profile=self.ctx.profile
         )
         if cap_idx is None or cap_side == "side":
             return False
@@ -319,7 +313,10 @@ class _ClusterFeatures:
 
     @cached_property
     def has_tab_cap(self) -> bool:
-        return _match_caption(self.rect, self.ctx.tab_captions, self.ctx.text_blocks, self.cfg) is not None
+        return (
+            _match_caption(self.rect, self.ctx.tab_captions, self.ctx.text_blocks, self.cfg, profile=self.ctx.profile)
+            is not None
+        )
 
     @cached_property
     def min_dim(self) -> float:
@@ -390,14 +387,15 @@ class _ClusterFeatures:
 
     @cached_property
     def word_count(self) -> int:
-        return count_words(self.txt)
+        return self.ctx.profile.count_words(self.txt)
 
     @cached_property
     def non_tick_word_count(self) -> int:
         """Word count, ignoring axis tick values (numbers, units) inside curve-rich plots."""
         if self.has_curves_12:
-            non_tick = " ".join(tok for tok in self.txt.split() if not _TICK_TOKEN_RE.match(tok))
-            return count_words(non_tick)
+            tick_rx = self.ctx.profile.tick_token_rx
+            non_tick = " ".join(tok for tok in self.txt.split() if not tick_rx.match(tok))
+            return self.ctx.profile.count_words(non_tick)
         return self.word_count
 
     @cached_property
@@ -524,21 +522,23 @@ def _reject_prose_box(f: _ClusterFeatures) -> FilterDecision | None:
     """Callout box holding running prose, unless it is a captioned curve-rich figure."""
     if f.word_count < 20:
         return None
+    profile = f.ctx.profile
+    tick_rx = profile.tick_token_rx
     prose_inside = [
         tb
         for tb in f.ctx.text_blocks
         if tb.kind == "text"
         and (tb.rect & f.rect).get_area() > 0.5 * tb.rect.get_area()
-        and not _is_short_axis_label(tb, vertical_ok=True)
-        and not (f.has_fig_cap and tb.rows <= 2 and _CHART_FOOTER_NOTE_RE.match(tb.text.strip()))
+        and not _is_short_axis_label(tb, vertical_ok=True, profile=profile)
+        and not (f.has_fig_cap and tb.rows <= 2 and profile.chart_footer_note_rx.match(tb.text.strip()))
     ]
     long_blocks = [
         tb
         for tb in prose_inside
-        if count_words(" ".join(tok for tok in tb.text.split() if not _TICK_TOKEN_RE.match(tok))) >= 12
+        if profile.count_words(" ".join(tok for tok in tb.text.split() if not tick_rx.match(tok))) >= 12
     ]
     is_prose_callout = len(long_blocks) >= 2 or any(
-        count_words(" ".join(tok for tok in tb.text.split() if not _TICK_TOKEN_RE.match(tok))) >= 40
+        profile.count_words(" ".join(tok for tok in tb.text.split() if not tick_rx.match(tok))) >= 40
         for tb in long_blocks
     )
     if is_prose_callout and not (
@@ -847,14 +847,20 @@ def rescue_small_vector_pieces(
     prose = [tb.rect for tb in ctx.text_blocks if _blocks_axis_labels(tb)]
     pieces = [s for s in pieces if not any(s.intersects(p + (-0.5, -0.5, 0.5, 0.5)) for p in prose)]
     captions = [tb.rect for tb in ctx.text_blocks if tb.kind != "text"]
-    rects = covered + pieces
+    # Self-contained framed figure cards (whose own fig_caption sits inside their border) must not pull in
+    # adjacent tiny callout/QR boxes sitting outside their frame.
+    chainable_anchors = [
+        c for c in covered if not any(_is_inner_caption(c, fc.rect) for fc in ctx.fig_captions)
+    ]
+    rects = chainable_anchors + pieces
+    n_anchors = len(chainable_anchors)
     rescued: list[pymupdf.Rect] = []
     for members in _groups_within(rects, cfg.small_rescue_gap):
         if ctx.budget_exceeded("rescue_small_loop"):
             break
-        if all(i < len(covered) for i in members):
+        if all(i < n_anchors for i in members):
             continue
-        if sum(i < len(covered) for i in members) >= 2:
+        if sum(i < n_anchors for i in members) >= 2:
             # Pieces chaining two figures (dashed separators, heading bars, icons on catalog pages): the
             # normal merge steps decide whether those figures belong together, not the rescue.
             ctx.log(f"vector:rescue_small:skip two_anchors members={len(members)}")
@@ -867,7 +873,7 @@ def rescue_small_vector_pieces(
             # The pieces bridge two figures across the caption between them.
             ctx.log(f"vector:rescue_small:skip prose_inside {[round(v, 1) for v in union]} members={len(members)}")
             continue
-        if not any(i < len(covered) for i in members) and not _ClusterFeatures(
+        if not any(i < n_anchors for i in members) and not _ClusterFeatures(
             ctx, union, filtered_drawings, raster_rects, page_raw_clusters, cfg
         ).has_fig_cap:
             # A new figure made only of pieces needs its own caption: on catalog pages the pieces are

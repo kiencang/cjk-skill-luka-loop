@@ -22,15 +22,15 @@ from .merge import (
     merge_candidates,
 )
 from .model import (
+    AUTO_PROFILE,
     RENDER_PAD,
-    _SECTION_HEADING_RE,
     _SUBPANEL_LABEL_RE,
     DEFAULT_CONFIG,
     CandidateBox,
     DetectorConfig,
+    LanguageProfile,
     PageContext,
     _ensure_pymupdf,
-    count_words,
     pymupdf,
 )
 from .raster import (
@@ -91,7 +91,7 @@ def _expand_plot_axis_labels(
         tb
         for tb in ctx.text_blocks
         if tb.kind == "text"
-        and _is_short_axis_label(tb, vertical_ok=True)
+        and _is_short_axis_label(tb, vertical_ok=True, profile=ctx.profile)
         and tb.rect.y1 >= ctx.page_rect.y0 + 36.0
         and tb.rect.y0 <= ctx.page_rect.y1 - 36.0
         and not ctx.is_running_head(tb.rect)
@@ -209,7 +209,7 @@ _SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺−", "012345678
 _NUMBER_TOKEN_RE = re.compile(r"[-+±]?(?:\d+(?:[.,]\d+)*|[.,]\d+)(?:[eE][-+]?\d+)?(?:[×x]10[-+]?\d*)?[%°]?")
 
 
-def _is_label_row(tb, cfg: DetectorConfig = DEFAULT_CONFIG) -> bool:
+def _is_label_row(tb, cfg: DetectorConfig = DEFAULT_CONFIG, profile: LanguageProfile = AUTO_PROFILE) -> bool:
     """A row of tick values or short labels ("1.6 1.8 ... 4.0", "Bi Bi Pb Pb Zn Zn", "M=1 N=1 K=L"): 1-2 visual
     rows, fewer than 25 words, each word a number or at most 4 characters long. PyMuPDF joins a horizontal row of
     tick values into one block, which at 12+ words would otherwise count as prose (DocLayNet 1001.0805 p5)."""
@@ -217,7 +217,7 @@ def _is_label_row(tb, cfg: DetectorConfig = DEFAULT_CONFIG) -> bool:
     return (
         bool(ws)
         and len(ws) <= cfg.label_row_max_words
-        and count_words(tb.text) <= cfg.label_row_max_words
+        and profile.count_words(tb.text) <= cfg.label_row_max_words
         and tb.rows <= cfg.label_row_max_rows
         and not tb.text.rstrip().endswith(("。", "！", "？", "；"))
         and all(
@@ -249,7 +249,7 @@ def _label_lines(ctx: PageContext) -> list[tuple[pymupdf.Rect, bool]]:
     body = heights[len(heights) // 2] if heights else 0.0
 
     def looks_like_label(r: pymupdf.Rect, ws: list[str]) -> bool:
-        n_words = count_words(" ".join(ws))
+        n_words = ctx.profile.count_words(" ".join(ws))
         if len(ws) > 8 or n_words > 8 or r.is_empty or r.width > 0.55 * ctx.pw:
             return False
         if len(ws) >= 2 and ws[-1].endswith((".", ";", ":", ",")):
@@ -284,7 +284,7 @@ def _label_lines(ctx: PageContext) -> list[tuple[pymupdf.Rect, bool]]:
         if _is_bullet_line(words[key]):
             continue  # a list item or its bullet is running text, never a figure label
         tb = ctx.text_blocks[owner]
-        if tb.kind != "text" or _SECTION_HEADING_RE.match(_clean_text(tb.text)):
+        if tb.kind != "text" or ctx.profile.section_heading_rx.match(_clean_text(tb.text)):
             continue  # captions and section headings
         if any(
             min(a.y1, r.y1) - max(a.y0, r.y0) >= 0.5 * r.height and max(a.x0 - r.x1, r.x0 - a.x1) <= 40.0
@@ -405,7 +405,7 @@ def _attach_adjacent_label_lines(
     captions = [tb.rect for tb in ctx.fig_captions + ctx.tab_captions]
     # (rect, is a tick-value / short-label row): such a row is not prose when it sits within label_row_max_gap pt
     prose = [
-        (tb.rect, _is_label_row(tb, cfg))
+        (tb.rect, _is_label_row(tb, cfg, ctx.profile))
         for tb in ctx.text_blocks
         if _is_paragraph(tb, axis_labels_ok=True)
     ]
@@ -547,7 +547,7 @@ def _attach_stroke_labels(
     def has_long_line(tb) -> bool:
         box = tb.rect + (-0.5, -0.5, 0.5, 0.5)
         return any(
-            (len(line_words[k]) > 8 or count_words(" ".join(line_words[k])) > 8)
+            (len(line_words[k]) > 8 or ctx.profile.count_words(" ".join(line_words[k])) > 8)
             and box.contains((r.tl + r.br) / 2)
             for k, r in lines.items()
         )
@@ -577,7 +577,7 @@ def _attach_stroke_labels(
                 tb = owner(best[1])
                 if tb is None or tb.kind != "text" or tb.word_count > 10 or has_long_line(tb):
                     continue
-                if _SECTION_HEADING_RE.match(_clean_text(tb.text)) or ctx.is_running_head(tb.rect):
+                if ctx.profile.section_heading_rx.match(_clean_text(tb.text)) or ctx.is_running_head(tb.rect):
                     continue
                 lab = pymupdf.Rect(tb.rect)
                 if col_edges and _crosses_column_edge(orig, lab, col_edges):
@@ -750,7 +750,12 @@ def _maximize_captions(candidates: list[CandidateBox], ctx: PageContext, cfg: De
 
     def match_only(rect: pymupdf.Rect, k: int) -> tuple[str, float] | None:
         idx, side, score = _match_caption_scored(
-            rect, ctx.fig_captions, ctx.text_blocks, excluded={j for j in range(n_caps) if j != k}, cfg=cfg
+            rect,
+            ctx.fig_captions,
+            ctx.text_blocks,
+            excluded={j for j in range(n_caps) if j != k},
+            cfg=cfg,
+            profile=ctx.profile,
         )
         return (side, score) if idx == k else None
 
@@ -800,6 +805,7 @@ def _run_page_pipeline(
     running_heads: list[pymupdf.Rect] | None = None,
     *,
     clock: Callable[[], float] | None = None,
+    profile: LanguageProfile = AUTO_PROFILE,
 ) -> tuple[PageContext, list[CandidateBox], bool]:
     """Execute Phases 1–5 on `page` and return `(PageContext, candidates, is_scanned)`.
 
@@ -808,7 +814,7 @@ def _run_page_pipeline(
     """
     _ensure_pymupdf()
     # Phase 1
-    ctx = analyze_page(page, cfg=cfg, clock=clock)
+    ctx = analyze_page(page, cfg=cfg, clock=clock, profile=profile)
     ctx.running_heads = list(running_heads or [])
     # Phase 2
     raster_rects, has_full_page_img = detect_raster_regions(ctx, cfg=cfg)

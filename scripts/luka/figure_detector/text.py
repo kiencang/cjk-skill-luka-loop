@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 import unicodedata
 from collections.abc import Callable
@@ -12,30 +13,22 @@ from .geometry import (
     _vert_overlap,
 )
 from .model import (
-    _CJK_PROSE_AFTER_EN_LABEL_RE,
     _COMMA_PROSE_AFTER_NUM_RE,
     _FIG_CAPTION_RE,
     _INLINE_REF_AFTER_NUM_RE,
-    _KO_FIG_CAPTION_RE,
-    _KO_PROSE_AFTER_NUM_RE,
-    _KO_TAB_CAPTION_RE,
     _LEAD_TRIM_RE,
     _PLURAL_CAPTION_NOUN_RE,
     _PLURAL_PROSE_AFTER_NUM_RE,
     _PROSE_AFTER_NUM_RE,
-    _SECTION_HEADING_RE,
     _SUBPANEL_LABEL_RE,
     _TAB_CAPTION_RE,
-    _TICK_TOKEN_RE,
-    _ZH_FIG_CAPTION_RE,
-    _ZH_PROSE_AFTER_NUM_RE,
-    _ZH_TAB_CAPTION_RE,
+    AUTO_PROFILE,
     DEFAULT_CONFIG,
     DetectorConfig,
+    LanguageProfile,
     PageContext,
     TextBlock,
     _ensure_pymupdf,
-    count_words,
     pymupdf,
 )
 
@@ -52,71 +45,68 @@ def _clean_text(text: str) -> str:
     )
 
 
-def _is_prose_after_label(cleaned: str, label_end: int) -> bool:
+def _is_prose_after_label(cleaned: str, label_end: int, profile: LanguageProfile = AUTO_PROFILE) -> bool:
     """Return True when lowercase running prose (never capitalized caption titles) follows a label."""
     tail = cleaned[label_end:]
     if tail == "." or _INLINE_REF_AFTER_NUM_RE.match(tail):
         return True
     if _PROSE_AFTER_NUM_RE.match(tail) or _COMMA_PROSE_AFTER_NUM_RE.match(tail):
         return True
-    if _CJK_PROSE_AFTER_EN_LABEL_RE.match(tail):
+    if profile.prose_after_en_label_rx.match(tail):
         return True
     return bool(
         _PLURAL_CAPTION_NOUN_RE.match(cleaned) and _PLURAL_PROSE_AFTER_NUM_RE.match(tail)
     )
 
 
-def _classify_text_block(text: str) -> str:
-    """Classify a text block as figure caption, table caption, or regular text."""
+# List-of-Figures / TOC entry ending with 4+ leader dots (ASCII or CJK middle dots) and a page number.
+_TOC_LEADER_LINE_RE = re.compile(r"(?:[.·・⋯•]\s*){4,}(?:\d+|[ivxlcdmIVXLCDM]+)$")
+
+
+def _classify_text_block(text: str, profile: LanguageProfile = AUTO_PROFILE) -> str:
+    """Classify a text block as figure caption, table caption, or regular text using `profile`."""
     collapsed = unicodedata.normalize("NFKC", _clean_text(text))
     if not collapsed:
         return "text"
+    if _TOC_LEADER_LINE_RE.search(collapsed):
+        return "text"
     cleaned = _LEAD_TRIM_RE.sub("", collapsed)
     fig_m = _FIG_CAPTION_RE.match(cleaned)
-    if fig_m and not _is_prose_after_label(cleaned, fig_m.end()):
+    if fig_m and not _is_prose_after_label(cleaned, fig_m.end(), profile):
         return "fig_caption"
     tab_m = _TAB_CAPTION_RE.match(cleaned)
-    if tab_m and not _is_prose_after_label(cleaned, tab_m.end()):
+    if tab_m and not _is_prose_after_label(cleaned, tab_m.end(), profile):
         return "tab_caption"
-    zh_fig = _ZH_FIG_CAPTION_RE.match(cleaned)
-    if zh_fig and (
-        zh_fig.group(0).endswith((":", "："))
-        or not _ZH_PROSE_AFTER_NUM_RE.match(cleaned[zh_fig.end() :])
-    ):
-        return "fig_caption"
-    zh_tab = _ZH_TAB_CAPTION_RE.match(cleaned)
-    if zh_tab and not _ZH_PROSE_AFTER_NUM_RE.match(cleaned[zh_tab.end() :]):
-        return "tab_caption"
-    ko_fig = _KO_FIG_CAPTION_RE.match(cleaned)
-    if ko_fig and not _KO_PROSE_AFTER_NUM_RE.match(cleaned[ko_fig.end() :]):
-        return "fig_caption"
-    ko_tab = _KO_TAB_CAPTION_RE.match(cleaned)
-    if ko_tab and not _KO_PROSE_AFTER_NUM_RE.match(cleaned[ko_tab.end() :]):
-        return "tab_caption"
+    for rx in profile.fig_caption_rxs:
+        m = rx.match(cleaned)
+        if m and (
+            m.group(0).endswith((":", "："))
+            or not profile.prose_after_cjk_num_rx.match(cleaned[m.end() :])
+        ):
+            return "fig_caption"
+    for rx in profile.tab_caption_rxs:
+        m = rx.match(cleaned)
+        if m and not profile.prose_after_cjk_num_rx.match(cleaned[m.end() :]):
+            return "tab_caption"
     return "text"
 
 
-def _is_bare_caption_label(text: str) -> bool:
+def _is_bare_caption_label(text: str, profile: LanguageProfile = AUTO_PROFILE) -> bool:
     """Return True when `text` contains only a caption prefix/number (e.g. `圖3-2`, `Figure 1:`) and no title."""
     collapsed = unicodedata.normalize("NFKC", _clean_text(text))
     if not collapsed:
         return False
     cleaned = _LEAD_TRIM_RE.sub("", collapsed)
-    for rx in (
-        _FIG_CAPTION_RE,
-        _TAB_CAPTION_RE,
-        _ZH_FIG_CAPTION_RE,
-        _ZH_TAB_CAPTION_RE,
-        _KO_FIG_CAPTION_RE,
-        _KO_TAB_CAPTION_RE,
-    ):
+    for rx in (_FIG_CAPTION_RE, _TAB_CAPTION_RE, *profile.fig_caption_rxs, *profile.tab_caption_rxs):
         m = rx.match(cleaned)
         if m and not cleaned[m.end() :].strip(" :：.．-–—|"):
             return True
     return False
 
 
-def _split_dict_block(blk: dict, cfg: DetectorConfig = DEFAULT_CONFIG) -> list[TextBlock]:
+def _split_dict_block(
+    blk: dict, cfg: DetectorConfig = DEFAULT_CONFIG, profile: LanguageProfile = AUTO_PROFILE
+) -> list[TextBlock]:
     """Split a PyMuPDF dict block across horizontal column jumps or mid-block captions."""
     _ensure_pymupdf()
     raw_lines: list[tuple[pymupdf.Rect, str]] = []
@@ -143,8 +133,8 @@ def _split_dict_block(blk: dict, cfg: DetectorConfig = DEFAULT_CONFIG) -> list[T
 
         gap_x = max(cur_rect.x0, lr.x0) - min(cur_rect.x1, lr.x1)
         prev_r, prev_txt = cur[-1]
-        cur_kind = _classify_text_block("\n".join(t for _, t in cur))
-        line_kind = _classify_text_block(ltxt)
+        cur_kind = _classify_text_block("\n".join(t for _, t in cur), profile)
+        line_kind = _classify_text_block(ltxt, profile)
         caption_split = line_kind in ("fig_caption", "tab_caption") and (
             cur_kind == "text"
             or prev_txt.rstrip().endswith((".", "!", "?", "。", "！", "？"))
@@ -169,7 +159,13 @@ def _split_dict_block(blk: dict, cfg: DetectorConfig = DEFAULT_CONFIG) -> list[T
         joined = "\n".join(t for _, t in grp)
         inside = [r for r, _ in raw_lines if (r & grp_rect).get_area() >= 0.5 * max(r.get_area(), 1e-6)]
         result.append(
-            TextBlock(grp_rect, joined, _classify_text_block(joined), rows=_count_visual_rows(inside) or 1)
+            TextBlock(
+                grp_rect,
+                joined,
+                _classify_text_block(joined, profile),
+                word_count=profile.count_words(joined),
+                rows=_count_visual_rows(inside) or 1,
+            )
         )
     return result
 
@@ -195,6 +191,7 @@ def _merge_caption_continuations(
     blocks: list[TextBlock],
     rules: list[pymupdf.Rect],
     cfg: DetectorConfig = DEFAULT_CONFIG,
+    profile: LanguageProfile = AUTO_PROFILE,
 ) -> list[TextBlock]:
     """Re-attach same-row titles after bare caption labels and continuation lines split into adjacent blocks."""
     if len(blocks) < 2:
@@ -204,7 +201,7 @@ def _merge_caption_continuations(
 
     # Pass 1: bare caption label ("圖3-2", "Figure 2:") separated by a tab/badge gap from its same-row title.
     for i, cap in enumerate(blocks):
-        if i in consumed or cap.kind not in ("fig_caption", "tab_caption") or not _is_bare_caption_label(cap.text):
+        if i in consumed or cap.kind not in ("fig_caption", "tab_caption") or not _is_bare_caption_label(cap.text, profile):
             continue
         best_j: int | None = None
         best_gap_x = 32.1
@@ -231,7 +228,7 @@ def _merge_caption_continuations(
             ):
                 continue
             candidate_text = cap.text.rstrip() + " " + nxt.text.lstrip()
-            if _classify_text_block(candidate_text) != cap.kind:
+            if _classify_text_block(candidate_text, profile) != cap.kind:
                 continue
             if gap_x < best_gap_x:
                 best_gap_x = gap_x
@@ -240,7 +237,7 @@ def _merge_caption_continuations(
             nxt = blocks[best_j]
             cap.rect = cap.rect | nxt.rect
             cap.text = cap.text.rstrip() + " " + nxt.text.lstrip()
-            cap.word_count = count_words(cap.text)
+            cap.word_count = profile.count_words(cap.text)
             cap.rows = max(cap.rows, nxt.rows)
             consumed.add(best_j)
 
@@ -288,7 +285,7 @@ def _merge_caption_continuations(
                 nxt = blocks[best_j]
                 cap.rect = cap.rect | nxt.rect
                 cap.text = cap.text.rstrip() + "\n" + nxt.text.lstrip()
-                cap.word_count = count_words(cap.text)
+                cap.word_count = profile.count_words(cap.text)
                 consumed.add(best_j)
                 changed = True
 
@@ -349,6 +346,7 @@ def analyze_page(
     cfg: DetectorConfig = DEFAULT_CONFIG,
     *,
     clock: Callable[[], float] | None = None,
+    profile: LanguageProfile = AUTO_PROFILE,
 ) -> PageContext:
     """Phase 1: Build reusable `PageContext` once per page."""
     _ensure_pymupdf()
@@ -366,8 +364,8 @@ def analyze_page(
     for b in page.get_text("dict", flags=text_flags).get("blocks", ()):
         if b.get("type") != 0:
             continue
-        raw_blocks.extend(_split_dict_block(b, cfg=cfg))
-    text_blocks = _merge_caption_continuations(raw_blocks, rules, cfg=cfg)
+        raw_blocks.extend(_split_dict_block(b, cfg=cfg, profile=profile))
+    text_blocks = _merge_caption_continuations(raw_blocks, rules, cfg=cfg, profile=profile)
 
     fig_captions = [tb for tb in text_blocks if tb.kind == "fig_caption"]
     tab_captions = [tb for tb in text_blocks if tb.kind == "tab_caption"]
@@ -386,20 +384,23 @@ def analyze_page(
         word_rects=word_rects,
         drawings=drawings,
         separator_rules=rules,
+        profile=profile,
         deadline=deadline,
         _clock=clock_fn,
     )
 
 
-def _is_short_axis_label(tb: TextBlock, vertical_ok: bool = False) -> bool:
+def _is_short_axis_label(
+    tb: TextBlock, vertical_ok: bool = False, profile: LanguageProfile = AUTO_PROFILE
+) -> bool:
     """Return True for compact axis titles, rotated Y labels, tick-value rows, or subpanel markers."""
     if tb.kind != "text":
         return False
     cleaned = _clean_text(tb.text)
-    if not cleaned or _SECTION_HEADING_RE.match(cleaned):
+    if not cleaned or profile.section_heading_rx.match(cleaned):
         return False
     tokens = cleaned.split()
-    n_words = count_words(cleaned)
+    n_words = profile.count_words(cleaned)
     ends_sentence = cleaned.endswith((".", "。", "！", "？", "；"))
     if vertical_ok and tb.rect.width <= 32.0 and (
         tb.rect.height >= 1.4 * tb.rect.width or (tb.rect.height <= 42.0 and n_words <= 8)
@@ -411,7 +412,7 @@ def _is_short_axis_label(tb: TextBlock, vertical_ok: bool = False) -> bool:
     if tb.rect.width <= 115.0 and tb.rect.height <= 26.0 and n_words <= 10 and not ends_sentence:
         return True
     if tb.rect.height <= 26.0 and len(tokens) <= 12:
-        tick_hits = sum(1 for tok in tokens if _TICK_TOKEN_RE.match(tok))
+        tick_hits = sum(1 for tok in tokens if profile.tick_token_rx.match(tok))
         if tick_hits >= max(2, int(math.ceil(0.60 * len(tokens)))):
             return True
     if (

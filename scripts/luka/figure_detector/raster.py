@@ -6,9 +6,11 @@ from image_ops import _ensure_rgb_or_gray, _find_ink_bounds
 
 from .caption_match import (
     _match_caption,
+    _match_caption_scored,
 )
 from .geometry import (
     _count_words_inside,
+    _horiz_overlap,
     _is_edge_ornament,
     _is_full_bleed_edge_strip,
     _is_hero_header_banner,
@@ -24,6 +26,7 @@ from .model import (
     pymupdf,
 )
 from .text import (
+    _clean_text,
     _is_sentence,
     _is_short_axis_label,
 )
@@ -101,9 +104,80 @@ def _reattach_overlaid_labels(ctx: PageContext, original: pymupdf.Rect, trimmed:
             continue
         if r.y1 <= top_band or r.y0 >= bottom_band or ctx.is_running_head(r):
             continue
-        if _is_short_axis_label(tb, vertical_ok=True):
+        if _is_short_axis_label(tb, vertical_ok=True, profile=ctx.profile):
             out |= r
     return out
+
+
+def _find_tiled_backdrop_indices(
+    rects: list[pymupdf.Rect | None], ctx: PageContext, cfg: DetectorConfig
+) -> set[int]:
+    """Identify indices of full-width horizontal raster strips tiled seamlessly behind tables/text.
+
+    Word/HWP/InDesign exports sometimes slice a single page-wide table or backdrop image into 4-10
+    stacked horizontal strips (`width >= 0.90 * pw`, `height <= 0.22 * ph`). White-margin trimming
+    breaks their touching edges so individual top/bottom strips would otherwise leak as bogus figures.
+    """
+    strip_idxs = [
+        i
+        for i, r in enumerate(rects)
+        if r is not None and r.width >= 0.90 * ctx.pw and 0.0 < r.height <= 0.22 * ctx.ph
+    ]
+    if len(strip_idxs) < 3:
+        return set()
+    strip_idxs.sort(key=lambda i: rects[i].y0)  # type: ignore[union-attr]
+    runs: list[list[int]] = [[strip_idxs[0]]]
+    for idx in strip_idxs[1:]:
+        prev = rects[runs[-1][-1]]
+        cur = rects[idx]
+        assert prev is not None and cur is not None
+        if cur.y0 - prev.y1 <= 2.0 and _horiz_overlap(prev, cur) >= 0.85 * ctx.pw:
+            runs[-1].append(idx)
+        else:
+            runs.append([idx])
+
+    skipped: set[int] = set()
+    for run in runs:
+        if len(run) < 3:
+            continue
+        union = pymupdf.Rect(rects[run[0]])  # type: ignore[arg-type]
+        for idx in run[1:]:
+            union |= rects[idx]  # type: ignore[arg-type]
+        if union.height < 0.55 * ctx.ph:
+            continue
+        if _match_caption(union, ctx.fig_captions, ctx.text_blocks, cfg, profile=ctx.profile) is not None:
+            continue
+        overlaid_words = sum(
+            tb.word_count
+            for tb in ctx.text_blocks
+            if (tb.rect & union).get_area() >= 0.5 * max(1.0, tb.rect.get_area())
+        )
+        if overlaid_words >= 20:
+            ctx.log(f"raster:skip tiled_horizontal_backdrop count={len(run)} {union}")
+            skipped.update(run)
+    return skipped
+
+
+def _is_text_heading_banner(r: pymupdf.Rect, ctx: PageContext, cfg: DetectorConfig) -> bool:
+    """True for an ultra-thin wide raster bar overlaid with a section heading or wide line of text."""
+    if r.height >= cfg.min_raster_dim or r.width < 0.50 * ctx.pw:
+        return False
+    overlaid = [
+        tb
+        for tb in ctx.text_blocks
+        if tb.kind == "text"
+        and r.intersects(tb.rect)
+        and _vert_overlap(r, tb.rect) >= 0.45 * min(r.height, tb.rect.height)
+    ]
+    if not overlaid:
+        return False
+    for tb in overlaid:
+        cleaned = _clean_text(tb.text)
+        if ctx.profile.section_heading_rx.match(cleaned):
+            return True
+    total_w = sum(tb.rect.width for tb in overlaid)
+    total_words = sum(tb.word_count for tb in overlaid)
+    return total_words >= 4 and total_w >= 0.30 * r.width
 
 
 def detect_raster_regions(
@@ -117,22 +191,37 @@ def detect_raster_regions(
     # when the page has no image XObjects at all (e.g. pages tiled with thousands of inline images).
     has_xobjects = bool(ctx.page.get_images(full=False))
     infos = ctx.page.get_image_info(xrefs=has_xobjects)
-    trim_allowed = has_xobjects and len(infos) <= cfg.raster_trim_max_images
-    ctx.image_rects = [pymupdf.Rect(info["bbox"]) & ctx.page_rect for info in infos]
+    clipped_rects: list[pymupdf.Rect | None] = []
+    trim_candidates = 0
     for info in infos:
         r = pymupdf.Rect(info["bbox"]) & ctx.page_rect
         if r.is_empty or r.width < 1.0 or r.height < 1.0:
+            clipped_rects.append(None)
+            continue
+        clipped_rects.append(r)
+        if info.get("xref") and r.get_area() >= cfg.min_raster_area:
+            trim_candidates += 1
+    trim_allowed = has_xobjects and trim_candidates <= cfg.raster_trim_max_images
+    ctx.image_rects = [pymupdf.Rect(info["bbox"]) & ctx.page_rect for info in infos]
+    tiled_skip = _find_tiled_backdrop_indices(clipped_rects, ctx, cfg)
+
+    for idx, info in enumerate(infos):
+        r = clipped_rects[idx]
+        if r is None or idx in tiled_skip:
             continue
         if _is_page_background(r, ctx.pw, ctx.ph, cfg):
             has_full_page_img = True
             ctx.log(f"raster:skip page_background {r}")
             continue
-        if _is_vertical_bleed_strip(r, ctx.page_rect, cfg) and _match_caption(r, ctx.fig_captions, ctx.text_blocks, cfg) is None:
+        if (
+            _is_vertical_bleed_strip(r, ctx.page_rect, cfg)
+            and _match_caption(r, ctx.fig_captions, ctx.text_blocks, cfg, profile=ctx.profile) is None
+        ):
             ctx.log(f"raster:skip vertical_bleed {r}")
             continue
         # Trim white image margins only after the page-background checks above, so a scanned page with white
         # borders is still recognised as a background instead of turning into one giant "figure".
-        if trim_allowed and r.get_area() >= cfg.min_raster_area:
+        if trim_allowed and info.get("xref") and r.get_area() >= cfg.min_raster_area:
             if ctx.budget_exceeded("raster_trim"):
                 trim_allowed = False
             else:
@@ -164,7 +253,14 @@ def detect_raster_regions(
         if not (is_normal_box or is_banner_strip):
             continue
 
-        has_cap = _match_caption(r, ctx.fig_captions, ctx.text_blocks, cfg) is not None
+        if not is_normal_box and _is_text_heading_banner(r, ctx, cfg):
+            ctx.log(f"raster:skip text_heading_banner {r}")
+            continue
+
+        cap_idx, cap_side, _ = _match_caption_scored(
+            r, ctx.fig_captions, ctx.text_blocks, cfg=cfg, profile=ctx.profile
+        )
+        has_cap = cap_idx is not None
         if not has_cap and (_is_full_bleed_edge_strip(r, ctx.page_rect, cfg) or _is_hero_header_banner(r, ctx, cfg)):
             ctx.log(f"raster:skip edge_or_hero_banner {r}")
             continue
@@ -172,8 +268,8 @@ def detect_raster_regions(
             ctx.log(f"raster:skip edge_ornament {r}")
             continue
 
-        if not has_cap:
-            if not is_normal_box:
+        if not has_cap or cap_side == "inner":
+            if not is_normal_box and not has_cap:
                 if r.width < cfg.min_raster_dim and r.height >= 0.45 * ctx.ph:
                     continue
                 if any(
@@ -182,7 +278,7 @@ def detect_raster_regions(
                 ):
                     ctx.log(f"raster:skip text_overlaid_strip {r}")
                     continue
-            else:
+            elif is_normal_box:
                 prose_blocks = [
                     tb
                     for tb in ctx.text_blocks

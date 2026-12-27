@@ -85,6 +85,7 @@ def _resolve_caption_conflicts(
                 ctx.text_blocks,
                 excluded=set(by_cap.keys()),
                 cfg=cfg,
+                profile=ctx.profile,
             )
             if alt_above is not None and (best_below - 18.0) <= (best_above + 6.0):
                 losers = above
@@ -97,6 +98,7 @@ def _resolve_caption_conflicts(
                 ctx.text_blocks,
                 excluded=set(by_cap.keys()),
                 cfg=cfg,
+                profile=ctx.profile,
             )
             if alt_below is not None and (best_above - 18.0) <= (best_below + 6.0):
                 losers = below
@@ -106,7 +108,12 @@ def _resolve_caption_conflicts(
 
     for ci, excluded in losing_side.items():
         new_cap, new_side, new_score = _match_caption_scored(
-            candidates[ci].rect, ctx.fig_captions, ctx.text_blocks, excluded=excluded, cfg=cfg
+            candidates[ci].rect,
+            ctx.fig_captions,
+            ctx.text_blocks,
+            excluded=excluded,
+            cfg=cfg,
+            profile=ctx.profile,
         )
         candidates[ci].caption_idx = new_cap
         candidates[ci].caption_side = new_side
@@ -263,7 +270,7 @@ def _recover_orphan_caption_vectors(
                         continue
                     if sum(1 for dr in filtered_drawings if c.contains(dr["rect"])) < 4:
                         continue
-                    if _match_caption(c, ctx.fig_captions, ctx.text_blocks, cfg) != cap_idx:
+                    if _match_caption(c, ctx.fig_captions, ctx.text_blocks, cfg, profile=ctx.profile) != cap_idx:
                         continue
                     dec = _evaluate_vector_cluster(ctx, c, filtered_drawings, raster_rects, raw_cluster_count, cfg=cfg)
                     if dec.keep:
@@ -313,7 +320,9 @@ def link_captions(
         return [CandidateBox(r, None, "", float("inf")) for r in base_rects]
     candidates: list[CandidateBox] = []
     for r in base_rects:
-        cap_idx, cap_side, dist = _match_caption_scored(r, ctx.fig_captions, ctx.text_blocks, cfg=cfg)
+        cap_idx, cap_side, dist = _match_caption_scored(
+            r, ctx.fig_captions, ctx.text_blocks, cfg=cfg, profile=ctx.profile
+        )
         candidates.append(CandidateBox(r, cap_idx, cap_side, dist))
 
     _resolve_caption_conflicts(candidates, ctx, cfg=cfg)

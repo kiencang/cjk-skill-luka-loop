@@ -12,7 +12,7 @@ from __future__ import annotations
 import collections
 import re
 
-from .model import DEFAULT_CONFIG, DetectorConfig, PageContext, cjk_fraction, count_words, pymupdf
+from .model import DEFAULT_CONFIG, DetectorConfig, PageContext, cjk_fraction, pymupdf
 
 _WORD_RE = re.compile(r"[A-Za-z]{2,}")
 
@@ -103,14 +103,15 @@ def main_text_rects(ctx: PageContext, cfg: DetectorConfig = DEFAULT_CONFIG) -> l
         return ctx.main_text
     found: list[pymupdf.Rect] = []
     # count_words: Chinese prose has no spaces, so its whitespace word_count would keep it out of the guard
-    blocks = [tb for tb in ctx.text_blocks if tb.kind == "text" and count_words(tb.text) >= cfg.main_text_min_words]
+    cw = ctx.profile.count_words
+    blocks = [tb for tb in ctx.text_blocks if tb.kind == "text" and cw(tb.text) >= cfg.main_text_min_words]
     if cfg.main_text_min_words > 0 and blocks:
         lines, page_size, page_font = _page_lines(ctx.page)
         for tb in blocks:
             inside = tb.rect + (-0.5, -0.5, 0.5, 0.5)
             mine = [ln for ln in lines
                     if inside.contains(pymupdf.Point((ln[0][0] + ln[0][2]) / 2, (ln[0][1] + ln[0][3]) / 2))]
-            s = main_text_score(tb.text, tb.rect, count_words(tb.text), mine, page_size, page_font, ctx.pw)
+            s = main_text_score(tb.text, tb.rect, cw(tb.text), mine, page_size, page_font, ctx.pw)
             if s >= cfg.main_text_min_score:
                 found.append(tb.rect)
     ctx.main_text = found
