@@ -620,10 +620,49 @@ def _reject_uncaptioned_high_words(f: _ClusterFeatures) -> FilterDecision | None
     return None
 
 
+def _is_pure_rule_grid(drawings: list[dict]) -> bool:
+    """True when every drawing consists solely of axis-aligned straight line strokes (e.g. compound booktabs rules)."""
+    if not drawings:
+        return False
+    h_segs = 0
+    for dr in drawings:
+        if dr.get("fill") is not None:
+            return False
+        items = dr.get("items") or ()
+        if not items:
+            return False
+        for it in items:
+            if it[0] != "l":
+                return False
+            p1, p2 = it[1], it[2]
+            if abs(p1.y - p2.y) <= 1.5:
+                if abs(p1.x - p2.x) >= 20.0:
+                    h_segs += 1
+            elif abs(p1.x - p2.x) <= 1.5:
+                continue
+            else:
+                return False
+    return h_segs >= 2
+
+
 def _reject_table_caption(f: _ClusterFeatures) -> FilterDecision | None:
-    """Text-bearing cluster owned by a table caption and by no figure caption."""
-    if f.word_count >= 6 and f.has_tab_cap and not f.has_fig_cap:
-        return FilterDecision(False, "reject:table_caption")
+    """Text-bearing cluster owned by a table caption (or pure booktabs table rules directly under one)."""
+    if f.word_count >= 6 and f.has_tab_cap:
+        if not f.has_fig_cap:
+            return FilterDecision(False, "reject:table_caption")
+        # A pure booktabs/rule table directly beneath a table caption must not be saved by a figure caption below it.
+        if (
+            not f.has_raster
+            and not f.has_curves_1
+            and not getattr(f, "has_colored_bars", False)
+            and _is_pure_rule_grid(f.inside_drawings)
+            and any(
+                -4.0 <= f.rect.y0 - tc.rect.y1 <= 24.0
+                and _horiz_overlap(f.rect, tc.rect) >= 0.30 * min(f.rect.width, tc.rect.width)
+                for tc in f.ctx.tab_captions
+            )
+        ):
+            return FilterDecision(False, "reject:table_caption")
     return None
 
 

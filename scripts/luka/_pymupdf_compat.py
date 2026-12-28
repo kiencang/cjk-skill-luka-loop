@@ -964,7 +964,7 @@ def _chars_to_dict(chars: list[dict], pw: float, ph: float) -> dict[str, Any]:
                     cx1 = float(c.get("x1", cx0))
                     csz = float(c.get("size", 10.0))
                     ct = c.get("text", "")
-                    if prev_x1 is not None and (cx0 - prev_x1) > max(1.2, 0.22 * csz) and ct != " " and (not pieces or not pieces[-1].endswith(" ")):
+                    if prev_x1 is not None and (cx0 - prev_x1) > max(1.2, 0.20 * csz) and ct != " " and (not pieces or not pieces[-1].endswith(" ")):
                         pieces.append(" ")
                     pieces.append(ct)
                     prev_x1 = max(prev_x1 or cx1, cx1)
@@ -1038,6 +1038,17 @@ def _chars_to_dict(chars: list[dict], pw: float, ph: float) -> dict[str, Any]:
         _flush_span()
         if not spans:
             continue
+        if not is_vert and not is_diag and len(spans) >= 2:
+            for si in range(len(spans) - 1):
+                sp_a, sp_b = spans[si], spans[si + 1]
+                xgap = float(sp_b["bbox"][0]) - float(sp_a["bbox"][2])
+                ref_sz = max(4.0, min(float(sp_a.get("size") or 8.0), float(sp_b.get("size") or 8.0)))
+                if (
+                    xgap > max(1.2, 0.20 * ref_sz)
+                    and not sp_a["text"].endswith((" ", "\t"))
+                    and not sp_b["text"].startswith((" ", "\t"))
+                ):
+                    sp_a["text"] = sp_a["text"] + " "
         lx0 = min(s["bbox"][0] for s in spans)
         ly0 = min(s["bbox"][1] for s in spans)
         lx1 = max(s["bbox"][2] for s in spans)
@@ -1052,7 +1063,8 @@ def _chars_to_dict(chars: list[dict], pw: float, ph: float) -> dict[str, Any]:
     # Re-join adjacent same-line fragments split only by tiny stream-order kerning/style changes
     merged_lines: list[dict[str, Any]] = []
     for ln in line_objs:
-        if merged_lines and merged_lines[-1]["dir"] == ln["dir"]:
+        is_diag_ln = abs(ln["dir"][0]) > 0.05 and abs(ln["dir"][1]) > 0.05
+        if not is_diag_ln and merged_lines and merged_lines[-1]["dir"] == ln["dir"]:
             prev = merged_lines[-1]
             px0, py0, px1, py1 = prev["bbox"]
             lx0, ly0, lx1, ly1 = ln["bbox"]
@@ -1073,6 +1085,14 @@ def _chars_to_dict(chars: list[dict], pw: float, ph: float) -> dict[str, Any]:
                 ref_y_h = max_h if max_h <= 2.2 * min_h else min_h
                 xgap = lx0 - px1
                 if abs(lcy - pcy) <= max(2.4, 0.45 * ref_y_h) and -2.0 <= xgap <= max(8.5, 1.25 * min_h):
+                    if (
+                        prev["spans"]
+                        and ln["spans"]
+                        and xgap > max(1.2, 0.20 * min_h)
+                        and not prev["spans"][-1]["text"].endswith((" ", "\t"))
+                        and not ln["spans"][0]["text"].startswith((" ", "\t"))
+                    ):
+                        prev["spans"][-1]["text"] = prev["spans"][-1]["text"] + " "
                     prev["spans"].extend(ln["spans"])
                     prev["bbox"] = (min(px0, lx0), min(py0, ly0), max(px1, lx1), max(py1, ly1))
                     continue

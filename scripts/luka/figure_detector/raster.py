@@ -158,6 +158,50 @@ def _find_tiled_backdrop_indices(
     return skipped
 
 
+def _count_overlaid_words_cjk(rect: pymupdf.Rect, ctx: PageContext) -> int:
+    """Count words inside `rect`, falling back to CJK-aware counting for spaceless Han/Kana prose."""
+    n = _count_words_inside(rect, ctx.word_rects)
+    if n >= 6:
+        return n
+    cjk_n = 0
+    for w in ctx.words:
+        wr = pymupdf.Rect(w[:4])
+        if rect.contains(wr) or (rect & wr).get_area() >= 0.5 * max(1e-6, wr.get_area()):
+            cjk_n += ctx.profile.count_words(str(w[4]))
+    return max(n, cjk_n)
+
+
+def _is_raster_table_under_caption(rect: pymupdf.Rect, ctx: PageContext) -> bool:
+    """True for an uncaptioned wide raster pasted directly below a table caption with no intervening rows.
+
+    Catches screenshot/image tables placed under `表1` / `表一` / `付表1` / `Table 1` / `표 1` while
+    protecting real photos embedded inside table cells (which sit below text rows of the table).
+    """
+    if not ctx.tab_captions or rect.width < 0.45 * ctx.pw or rect.height < 40.0:
+        return False
+    for tc in ctx.tab_captions:
+        gap_y = rect.y0 - tc.rect.y1
+        if not (-4.0 <= gap_y <= 32.0):
+            continue
+        tc_cx = 0.5 * (tc.rect.x0 + tc.rect.x1)
+        aligned_x = (
+            _horiz_overlap(rect, tc.rect) >= 0.35 * min(rect.width, tc.rect.width)
+            or (rect.x0 - 20.0 <= tc_cx <= rect.x1 + 20.0)
+        )
+        if not aligned_x:
+            continue
+        has_intervening_text = any(
+            tb.rect != tc.rect
+            and tb.rect.y0 >= tc.rect.y1 - 1.0
+            and tb.rect.y1 <= rect.y0 + 2.0
+            and _horiz_overlap(tb.rect, rect) >= 15.0
+            for tb in ctx.text_blocks
+        )
+        if not has_intervening_text:
+            return True
+    return False
+
+
 def detect_raster_regions(
     ctx: PageContext, cfg: DetectorConfig = DEFAULT_CONFIG
 ) -> tuple[list[pymupdf.Rect], bool]:
@@ -202,7 +246,7 @@ def detect_raster_regions(
             and _match_caption(r, ctx.fig_captions, ctx.text_blocks, cfg, profile=ctx.profile) is None
         ):
             in_edge_band = r.y1 <= ctx.page_rect.y0 + 0.12 * ctx.ph or r.y0 >= ctx.page_rect.y1 - 0.12 * ctx.ph
-            if in_edge_band or _count_words_inside(r, ctx.word_rects) >= 6:
+            if in_edge_band or _count_overlaid_words_cjk(r, ctx) >= 6:
                 ctx.log(f"raster:skip repeated_doc_raster {r}")
                 continue
         # Trim white image margins only after the page-background checks above, so a scanned page with white
@@ -252,6 +296,9 @@ def detect_raster_regions(
             continue
         if not has_cap and (_is_full_bleed_edge_strip(r, ctx.page_rect, cfg) or _is_hero_header_banner(r, ctx, cfg)):
             ctx.log(f"raster:skip edge_or_hero_banner {r}")
+            continue
+        if not has_cap and _is_raster_table_under_caption(r, ctx):
+            ctx.log(f"raster:skip raster_table_under_caption {r}")
             continue
         if _is_edge_ornament(r, ctx.page_rect, ctx.fig_captions):
             ctx.log(f"raster:skip edge_ornament {r}")

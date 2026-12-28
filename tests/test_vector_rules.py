@@ -274,6 +274,54 @@ class TestIndividualRules(unittest.TestCase):
             fixed_cols.append({"rect": pymupdf.Rect(240, y0, 410, y1), "color": None, "fill": (0.93, 0.93, 0.93)})
         self.assertEqual(vec._find_bar_series_indices(fixed_cols, pw=595.0), set())
 
+    def test_compound_booktabs_table_rejected_even_with_figure_caption_below(self) -> None:
+        r = pymupdf.Rect(56, 128, 454, 292)
+        # Single stroked compound path containing 3 horizontal booktabs rules (top, header, bottom).
+        booktabs_dr = {
+            "rect": r,
+            "color": (0, 0, 0),
+            "fill": None,
+            "items": [
+                ("l", pymupdf.Point(56, 128), pymupdf.Point(454, 128)),
+                ("l", pymupdf.Point(56, 148), pymupdf.Point(454, 148)),
+                ("l", pymupdf.Point(56, 292), pymupdf.Point(454, 292)),
+            ],
+        }
+        tab_cap = SimpleNamespace(rect=pymupdf.Rect(147, 113, 363, 123), text="<표 9> 초과수익률")
+        ctx = SimpleNamespace(
+            pw=PAGE.width,
+            ph=PAGE.height,
+            page_rect=PAGE,
+            fig_captions=[],
+            tab_captions=[tab_cap],
+            text_blocks=[],
+        )
+        f = _features(
+            r,
+            ctx=ctx,
+            has_tab_cap=True,
+            has_fig_cap=True,  # e.g. a real <그림 2> sits 15 pt below the table
+            word_count=40,
+            inside_rects=[r],
+            inside_drawings=[booktabs_dr],
+        )
+        self.assertEqual(_reason(vec._reject_table_caption(f)), "reject:table_caption")
+        # A real chart containing curves/diagonal strokes must NOT be rejected here.
+        self.assertIsNone(
+            vec._reject_table_caption(
+                _features(
+                    r,
+                    ctx=ctx,
+                    has_tab_cap=True,
+                    has_fig_cap=True,
+                    word_count=40,
+                    has_curves_1=True,
+                    inside_rects=[r],
+                    inside_drawings=[booktabs_dr],
+                )
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1074,6 +1074,70 @@ def _clear_running_heads(candidates: list[CandidateBox], ctx: PageContext) -> No
             cand.rect = r
 
 
+def _is_front_matter_logo(cand: CandidateBox, ctx: PageContext) -> bool:
+    """True for small uncaptioned publisher logos/badges on front-matter pages (p.1-3) of multi-page documents.
+
+    Explicitly excludes single-/short-page documents (< 4 pages), captioned figures, large cover artwork,
+    and normal body-area charts so only institutional cover emblems, Open Access/DOI margin badges, and
+    inner-title-page footer logos are filtered.
+    """
+    if cand.caption_idx is not None:
+        return False
+    page = getattr(ctx, "page", None)
+    pno = getattr(page, "number", None)
+    parent = getattr(page, "parent", None)
+    if pno is None or parent is None:
+        return False
+    try:
+        total_pages = len(parent)
+    except TypeError:
+        return False
+    if total_pages < 4 or pno > 2:
+        return False
+    r = cand.rect
+    pr = ctx.page_rect
+    pw, ph = max(1.0, ctx.pw), max(1.0, ctx.ph)
+    area_frac = r.get_area() / (pw * ph)
+    # 1. Cover / Page-1 top institutional logo or working-paper header banner
+    if (
+        pno == 0
+        and r.y1 <= pr.y0 + 0.22 * ph
+        and r.height <= 0.11 * ph
+        and area_frac <= 0.055
+    ):
+        return True
+    # 2. Page-1 narrow side-margin journal badge (Open Access, CC-BY, DOI) in upper third
+    if (
+        pno == 0
+        and r.y1 <= pr.y0 + 0.35 * ph
+        and r.width <= 0.20 * pw
+        and r.height <= 0.10 * ph
+        and area_frac <= 0.020
+        and (r.x1 <= pr.x0 + 0.24 * pw or r.x0 >= pr.x1 - 0.24 * pw)
+    ):
+        return True
+    # 3. Inner title-page / front-matter compact publisher logo at page bottom (docs >= 8 pages)
+    if (
+        total_pages >= 8
+        and r.y0 >= pr.y1 - 0.18 * ph
+        and r.height <= 0.09 * ph
+        and r.width <= 0.40 * pw
+        and area_frac <= 0.030
+    ):
+        return True
+    return False
+
+
+def _drop_front_matter_logos(candidates: list[CandidateBox], ctx: PageContext) -> list[CandidateBox]:
+    kept: list[CandidateBox] = []
+    for cand in candidates:
+        if _is_front_matter_logo(cand, ctx):
+            ctx.log(f"front_matter:drop_logo {cand.rect}")
+            continue
+        kept.append(cand)
+    return kept
+
+
 def _run_page_pipeline(
     page: pymupdf.Page,
     cfg: DetectorConfig = DEFAULT_CONFIG,
@@ -1149,6 +1213,7 @@ def _run_page_pipeline(
     ]
     _pair_last_orphan_caption(candidates, ctx, cfg)
     _maximize_captions(candidates, ctx, cfg)
+    candidates = _drop_front_matter_logos(candidates, ctx)
     is_scanned = has_full_page_img and not candidates
     return ctx, candidates, is_scanned
 

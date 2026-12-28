@@ -61,6 +61,41 @@ def _is_prose_after_label(cleaned: str, label_end: int, profile: LanguageProfile
 
 # List-of-Figures / TOC entry ending with 4+ leader dots (ASCII or CJK middle dots) and a page number.
 _TOC_LEADER_LINE_RE = re.compile(r"(?:[.·・⋯•]\s*){4,}(?:\d+|[ivxlcdmIVXLCDM]+)$")
+_EQUATION_NUMBER_RE = re.compile(r"^\(\d+(?:\.\d+)*[a-z]?\)$")
+_CAPTION_NUM_EXTRACT_RE = re.compile(r"([A-Z]\.?\d+(?:[.\-‐‑－–—−]\d+)*|\d+(?:[.\-‐‑－–—−]\d+)*|[IVXLCDM]+)")
+_CAPTION_DASH_RE = re.compile(r"[‐‑－–—−·・]")
+
+
+def _caption_script_and_num(text: str, profile: LanguageProfile = AUTO_PROFILE) -> tuple[str, str, str] | None:
+    """Return `(kind, script, norm_num)` for a caption header, e.g. `('fig_caption', 'cjk', '1-2')`."""
+    collapsed = unicodedata.normalize("NFKC", _clean_text(text))
+    if not collapsed:
+        return None
+    cleaned = _LEAD_TRIM_RE.sub("", collapsed)
+    for kind, rx in (("fig_caption", _FIG_CAPTION_RE), ("tab_caption", _TAB_CAPTION_RE)):
+        m = rx.match(cleaned)
+        if m and not _is_prose_after_label(cleaned, m.end(), profile):
+            nm = _CAPTION_NUM_EXTRACT_RE.search(m.group(0))
+            if nm:
+                return (kind, "en", _CAPTION_DASH_RE.sub("-", nm.group(1)).upper())
+    for kind, rxs in (("fig_caption", profile.fig_caption_rxs), ("tab_caption", profile.tab_caption_rxs)):
+        for rx in rxs:
+            m = rx.match(cleaned)
+            if m and (
+                (kind == "fig_caption" and m.group(0).endswith((":", "：")))
+                or not profile.prose_after_cjk_num_rx.match(cleaned[m.end() :])
+            ):
+                nm = _CAPTION_NUM_EXTRACT_RE.search(m.group(0))
+                if nm:
+                    return (kind, "cjk", _CAPTION_DASH_RE.sub("-", nm.group(1)).upper())
+    return None
+
+
+def _is_bilingual_partner_caption(first_text: str, second_text: str, profile: LanguageProfile = AUTO_PROFILE) -> bool:
+    """True when `second_text` is the English translation caption matching `first_text`'s CJK caption number."""
+    a = _caption_script_and_num(first_text, profile)
+    b = _caption_script_and_num(second_text, profile)
+    return bool(a and b and a[0] == b[0] and a[1] == "cjk" and b[1] == "en" and a[2] == b[2])
 
 
 def _classify_text_block(text: str, profile: LanguageProfile = AUTO_PROFILE) -> str:
@@ -166,17 +201,36 @@ def _split_dict_block(
 
         gap_x = max(cur_rect.x0, lr.x0) - min(cur_rect.x1, lr.x1)
         prev_r, prev_txt, _prev_sz = cur[-1]
-        cur_kind = _classify_text_block("\n".join(t for _, t, _ in cur), profile)
+        cur_text = "\n".join(t for _, t, _ in cur)
+        cur_kind = _classify_text_block(cur_text, profile)
         line_kind = _classify_text_block(ltxt, profile)
-        caption_split = line_kind in ("fig_caption", "tab_caption") and (
-            cur_kind == "text"
-            or prev_txt.rstrip().endswith((".", "!", "?", "。", "！", "？"))
-            or (lr.y0 - prev_r.y1) >= 4.0
+        is_bilingual_partner = (
+            cur_kind in ("fig_caption", "tab_caption")
+            and line_kind == cur_kind
+            and (lr.y0 - prev_r.y1) <= 18.0
+            and _is_bilingual_partner_caption(cur[0][1], ltxt, profile)
+        )
+        caption_split = (
+            line_kind in ("fig_caption", "tab_caption")
+            and not is_bilingual_partner
+            and (
+                cur_kind == "text"
+                or prev_txt.rstrip().endswith((".", "!", "?", "。", "！", "？"))
+                or (lr.y0 - prev_r.y1) >= 4.0
+            )
         )
         axis_tick_split = cur_kind in ("fig_caption", "tab_caption") and _is_non_caption_axis_line(
             ltxt, profile, cur_cap_sz=cur[0][2], line_sz=lsz
         )
-        if gap_x >= cfg.col_split_gap_x or caption_split or axis_tick_split:
+        # Body prose right below a smaller-font caption (e.g. 9pt caption -> 10.6pt CJK paragraph) must not join it.
+        prose_font_jump_split = (
+            cur_kind in ("fig_caption", "tab_caption")
+            and line_kind == "text"
+            and cur[0][2] > 0.0
+            and lsz >= 1.12 * cur[0][2]
+            and profile.count_words(ltxt) >= 5
+        )
+        if gap_x >= cfg.col_split_gap_x or caption_split or axis_tick_split or prose_font_jump_split:
             groups.append(cur)
             cur = [(lr, ltxt, lsz)]
             cur_rect = pymupdf.Rect(lr)
@@ -235,18 +289,24 @@ def _merge_caption_continuations(
 
     consumed: set[int] = set()
 
-    # Pass 1: bare caption label ("圖3-2", "Figure 2:") separated by a tab/badge gap from its same-row title.
+    # Pass 1: bare caption label ("圖3-2", "Figure 2:") separated by a tab/badge gap from its same-row title,
+    # or a single-line caption split mid-line by inline math superscripts/subscripts ("図１ 𝑒𝑡" + "1に対する...").
     for i, cap in enumerate(blocks):
-        if i in consumed or cap.kind not in ("fig_caption", "tab_caption") or not _is_bare_caption_label(cap.text, profile):
+        if i in consumed or cap.kind not in ("fig_caption", "tab_caption"):
             continue
+        is_bare = _is_bare_caption_label(cap.text, profile)
+        if not is_bare and cap.rows > 1:
+            continue
+        max_gap_x = 32.0 if is_bare else 6.0
+        min_gap_x = -2.0 if is_bare else -4.0
         best_j: int | None = None
-        best_gap_x = 32.1
+        best_gap_x = max_gap_x + 0.1
         cap_cy = 0.5 * (cap.rect.y0 + cap.rect.y1)
         for j, nxt in enumerate(blocks):
             if j == i or j in consumed or nxt.kind != "text":
                 continue
             gap_x = nxt.rect.x0 - cap.rect.x1
-            if not (-2.0 <= gap_x <= 32.0):
+            if not (min_gap_x <= gap_x <= max_gap_x):
                 continue
             min_h = max(1.0, min(cap.rect.height, nxt.rect.height))
             if _vert_overlap(cap.rect, nxt.rect) < 0.4 * min_h:
@@ -254,7 +314,7 @@ def _merge_caption_continuations(
             nxt_cy = 0.5 * (nxt.rect.y0 + nxt.rect.y1)
             if abs(cap_cy - nxt_cy) > 0.6 * max(cap.rect.height, nxt.rect.height):
                 continue
-            if nxt.rows > 3 or nxt.word_count > 45:
+            if nxt.rows > (3 if is_bare else 1) or nxt.word_count > (45 if is_bare else 30):
                 continue
             if any(
                 rr.width <= 4.0
@@ -263,7 +323,8 @@ def _merge_caption_continuations(
                 for rr in rules
             ):
                 continue
-            candidate_text = cap.text.rstrip() + " " + nxt.text.lstrip()
+            sep = "" if (not is_bare and gap_x <= 0.5) else " "
+            candidate_text = cap.text.rstrip() + sep + nxt.text.lstrip()
             if _classify_text_block(candidate_text, profile) != cap.kind:
                 continue
             if gap_x < best_gap_x:
@@ -271,13 +332,14 @@ def _merge_caption_continuations(
                 best_j = j
         if best_j is not None:
             nxt = blocks[best_j]
+            sep = "" if (not is_bare and (nxt.rect.x0 - cap.rect.x1) <= 0.5) else " "
             cap.rect = cap.rect | nxt.rect
-            cap.text = cap.text.rstrip() + " " + nxt.text.lstrip()
+            cap.text = cap.text.rstrip() + sep + nxt.text.lstrip()
             cap.word_count = profile.count_words(cap.text)
             cap.rows = max(cap.rows, nxt.rows)
             consumed.add(best_j)
 
-    # Pass 2: vertical continuation lines below a caption.
+    # Pass 2: vertical continuation lines (and matching-number bilingual English captions) below a caption.
     changed = True
     while changed:
         changed = False
@@ -286,30 +348,51 @@ def _merge_caption_continuations(
                 continue
             cap_clean = _clean_text(cap.text)
             cap_ends_sentence = cap_clean.endswith((".", "!", "?", "。", "！", "？"))
+            cap_cx = 0.5 * (cap.rect.x0 + cap.rect.x1)
+            cap_first_line = cap.text.splitlines()[0] if cap.text else ""
 
             best_j = None
-            best_gap = cfg.caption_cont_max_gap_y + 0.1
+            best_gap = max(cfg.caption_cont_max_gap_y, 18.0) + 0.1
             for j, nxt in enumerate(blocks):
-                if j == i or j in consumed or nxt.kind != "text":
+                if j == i or j in consumed:
+                    continue
+                is_bilingual = (
+                    nxt.kind == cap.kind
+                    and _is_bilingual_partner_caption(cap_first_line, nxt.text, profile)
+                )
+                if nxt.kind != "text" and not is_bilingual:
                     continue
                 gap_y = nxt.rect.y0 - cap.rect.y1
-                if not (-2.0 <= gap_y <= cfg.caption_cont_max_gap_y):
+                max_gy = 18.0 if is_bilingual else cfg.caption_cont_max_gap_y
+                if not (-2.0 <= gap_y <= max_gy):
                     continue
-                if nxt.rect.x0 < cap.rect.x0 - 10.0 or nxt.rect.x0 > cap.rect.x0 + 60.0:
-                    continue
-                if nxt.rect.x1 > cap.rect.x1 + 35.0:
-                    continue
-                if _horiz_overlap(cap.rect, nxt.rect) < 0.35 * min(cap.rect.width, nxt.rect.width):
-                    continue
+                if is_bilingual:
+                    nxt_cx = 0.5 * (nxt.rect.x0 + nxt.rect.x1)
+                    if (
+                        _horiz_overlap(cap.rect, nxt.rect) < 0.35 * min(cap.rect.width, nxt.rect.width)
+                        and abs(cap_cx - nxt_cx) > 45.0
+                    ):
+                        continue
+                else:
+                    if nxt.rect.x0 < cap.rect.x0 - 10.0 or nxt.rect.x0 > cap.rect.x0 + 60.0:
+                        continue
+                    if nxt.rect.x1 > cap.rect.x1 + 35.0:
+                        continue
+                    if _horiz_overlap(cap.rect, nxt.rect) < 0.35 * min(cap.rect.width, nxt.rect.width):
+                        continue
                 nxt_clean = _clean_text(nxt.text)
                 if not nxt_clean:
                     continue
                 cap_line_h = cap.rect.height / max(1, cap.rows)
                 nxt_line_h = nxt.rect.height / max(1, nxt.rows)
-                if _is_non_caption_axis_line(nxt_clean, profile, cur_cap_sz=cap_line_h, line_sz=nxt_line_h):
-                    continue
-                if cap_ends_sentence and not (nxt_clean[0].islower() or nxt_clean[0] in "(["):
-                    continue
+                if not is_bilingual:
+                    if _is_non_caption_axis_line(nxt_clean, profile, cur_cap_sz=cap_line_h, line_sz=nxt_line_h):
+                        continue
+                    # Never swallow a larger-font multi-line body paragraph sitting directly below a caption.
+                    if nxt.rows >= 2 and nxt.word_count >= 20 and nxt_line_h >= 1.12 * cap_line_h:
+                        continue
+                    if cap_ends_sentence and not (nxt_clean[0].islower() or nxt_clean[0] in "(["):
+                        continue
                 if any(
                     rr.height <= 4.0
                     and cap.rect.y1 - 1.0 <= rr.y0 <= nxt.rect.y0 + 1.0
@@ -326,6 +409,7 @@ def _merge_caption_continuations(
                 cap.rect = cap.rect | nxt.rect
                 cap.text = cap.text.rstrip() + "\n" + nxt.text.lstrip()
                 cap.word_count = profile.count_words(cap.text)
+                cap.rows = cap.rows + max(1, nxt.rows)
                 consumed.add(best_j)
                 changed = True
 
@@ -437,7 +521,7 @@ def _is_short_axis_label(
     if tb.kind != "text":
         return False
     cleaned = _clean_text(tb.text)
-    if not cleaned or profile.section_heading_rx.match(cleaned):
+    if not cleaned or profile.section_heading_rx.match(cleaned) or _EQUATION_NUMBER_RE.match(cleaned):
         return False
     tokens = cleaned.split()
     n_words = profile.count_words(cleaned)

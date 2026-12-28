@@ -107,6 +107,58 @@ class TestVerticalWords(unittest.TestCase):
             self.assertIn("2022", words)
             self.assertIn("1100", words)
 
+    def test_inter_span_font_switch_preserves_visual_space(self) -> None:
+        import pymupdf
+        import _pymupdf_compat as compat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "span_space.pdf"
+            doc = pymupdf.open()
+            try:
+                page = doc.new_page(width=595, height=842)
+                # Bold "Fig. 1" followed by a visual horizontal gap and Roman "Design example: state"
+                # (no literal space character emitted between the two font spans).
+                page.insert_text((113.7, 250.0), "Fig. 1", fontname="hebo", fontsize=8.0)
+                page.insert_text((140.0, 250.0), "Design example: state", fontname="helv", fontsize=8.0)
+                doc.save(str(pdf))
+            finally:
+                doc.close()
+
+            cdoc = compat.open(str(pdf))
+            try:
+                blocks = cdoc[0].get_text("dict")["blocks"]
+                lines = ["".join(s["text"] for s in ln["spans"]) for b in blocks for ln in b.get("lines", ())]
+            finally:
+                cdoc.close()
+            self.assertTrue(
+                any("Fig. 1 Design example: state" in ln for ln in lines),
+                f"expected preserved space across font change, got {lines}",
+            )
+
+    def test_diagonal_tick_labels_stay_separate_lines(self) -> None:
+        import _pymupdf_compat as compat
+
+        # Synthetic 45-degree rotated X-axis tick chars like matplotlib/Excel tilted ticks.
+        chars = []
+        for idx, label in enumerate(("100~200", "300~400", "500~600")):
+            base_x = 100.0 + idx * 14.0
+            for k, ch in enumerate(label):
+                x0 = base_x + k * 2.7
+                top = 200.0 - k * 2.7
+                chars.append({
+                    "text": ch,
+                    "x0": x0,
+                    "x1": x0 + 7.5,
+                    "top": top,
+                    "bottom": top + 7.5,
+                    "size": 7.5,
+                    "fontname": "Helvetica",
+                    "matrix": (5.3, 5.3, -5.3, 5.3, x0, 600.0 - top),
+                })
+        d = compat._chars_to_dict(chars, 595.0, 842.0)
+        lines = ["".join(s["text"] for s in ln["spans"]).strip() for b in d["blocks"] for ln in b["lines"]]
+        self.assertEqual(lines, ["100~200", "300~400", "500~600"])
+
 
 if __name__ == "__main__":
     unittest.main()

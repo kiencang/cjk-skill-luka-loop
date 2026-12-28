@@ -519,6 +519,129 @@ class TestGeometricBackdropBannerAndProfiles(unittest.TestCase):
         self.assertEqual(cands1, [])
         self.assertEqual(cands2, [])
 
+    def test_repeated_cjk_spaceless_body_watermark_is_dropped(self) -> None:
+        doc = pymupdf.open()
+        wm_png = self._png_bytes(207, 207, (230, 230, 230))
+        for _ in range(5):
+            page = doc.new_page(width=595, height=842)
+            page.insert_image(pymupdf.Rect(194, 318, 401, 525), stream=wm_png, keep_proportion=False)
+            # Only 2 spaceless Chinese lines over the watermark -> <=2 Latin word_rects, >25 CJK words.
+            page.insert_text(
+                (90, 345),
+                "本研究分析學術期刊在學術傳播系統的功能並介紹開放近用運動的意義與影響。",
+                fontname="china-t",
+                fontsize=11,
+            )
+            page.insert_text(
+                (90, 380),
+                "關鍵詞：學術期刊、開放近用、著作權、知識共享、數位典藏與公開授權規範。",
+                fontname="china-t",
+                fontsize=11,
+            )
+        img_boxes = [page_image_boxes(doc[i]) for i in range(len(doc))]
+        rep = find_repeated_rasters(img_boxes)
+        _ctx, candidates, _ = _run_page_pipeline(doc[1], profile=ZH_PROFILE, repeated_rasters=rep[1])
+        doc.close()
+        self.assertEqual(candidates, [])
+
+    def test_raster_table_under_caption_dropped_while_photo_inside_table_preserved(self) -> None:
+        doc = pymupdf.open()
+        tab_png = self._png_bytes(370, 220, (240, 240, 240))
+        # Page 1: rasterized table screenshot pasted directly below `表1` with zero intervening rows.
+        p1 = doc.new_page(width=595, height=842)
+        p1.insert_text((160, 200), "表1 中小企業が管理会計を採用する要因の比較", fontname="japan", fontsize=10)
+        p1.insert_image(pymupdf.Rect(73, 210, 443, 430), stream=tab_png, keep_proportion=False)
+        _ctx1, cands1, _ = _run_page_pipeline(p1, profile=JA_PROFILE)
+
+        # Page 2: real illustration photo inside the bottom cell of `表 2` (text rows sit between caption & photo).
+        p2 = doc.new_page(width=595, height=842)
+        p2.insert_text((70, 90), "表 2 QRコードの概略仕様", fontname="japan", fontsize=10)
+        for row in range(4):
+            p2.insert_text((75, 118 + row * 24), f"仕様項目{row + 1}：説明テキストの内容", fontname="japan", fontsize=9)
+        photo_png = self._png_bytes(160, 60, (50, 120, 190))
+        p2.insert_image(pymupdf.Rect(120, 220, 280, 280), stream=photo_png, keep_proportion=False)
+        _ctx2, cands2, _ = _run_page_pipeline(p2, profile=JA_PROFILE)
+        doc.close()
+        self.assertEqual(cands1, [])
+        self.assertEqual(len(cands2), 1)
+
+    def test_bilingual_caption_join_prose_font_jump_stop_and_superscript_merge(self) -> None:
+        from figure_detector.model import TextBlock
+        from figure_detector.text import _is_short_axis_label, _merge_caption_continuations, _split_dict_block
+
+        # 1. Bilingual CJK + English matching-number caption (with 14 pt gap) merges cleanly.
+        b1 = TextBlock(pymupdf.Rect(197, 251, 400, 261), "图 1  注册仓储平台统计分布图", "fig_caption", rows=1)
+        b2 = TextBlock(
+            pymupdf.Rect(125, 275, 472, 284),
+            "Figure 1  Statistical distribution of registered repositories",
+            "fig_caption",
+            rows=1,
+        )
+        merged = _merge_caption_continuations([b1, b2], rules=[], profile=ZH_PROFILE)
+        self.assertEqual(len(merged), 1)
+        self.assertIn("图 1", merged[0].text)
+        self.assertIn("Figure 1", merged[0].text)
+
+        # 2. Larger-font CJK body paragraph right below a smaller bilingual caption splits off cleanly.
+        dict_blk = {
+            "lines": [
+                {"bbox": (195, 246, 403, 256), "spans": [{"text": "图6 数据期刊出版量变化", "size": 9.0}]},
+                {"bbox": (101, 260, 496, 269), "spans": [{"text": "Figure 6 Annual volume changes", "size": 9.0}]},
+                {
+                    "bbox": (92, 272, 527, 284),
+                    "spans": [{"text": "数据论文出版量相对较小的期刊中，整体上看发文量处于上升期。", "size": 10.6}],
+                },
+            ]
+        }
+        split = _split_dict_block(dict_blk, profile=ZH_PROFILE)
+        self.assertEqual(len(split), 2)
+        self.assertEqual(split[0].kind, "fig_caption")
+        self.assertIn("Figure 6", split[0].text)
+        self.assertEqual(split[1].kind, "text")
+        self.assertIn("数据论文出版量", split[1].text)
+
+        # 3. Same-row caption split horizontally by math superscript rejoins cleanly.
+        c_left = TextBlock(pymupdf.Rect(72.0, 134.8, 113.7, 148.7), "図１ et", "fig_caption", rows=1)
+        c_right = TextBlock(pymupdf.Rect(110.9, 134.2, 239.4, 147.3), "1に対するインパルス応答", "text", rows=1)
+        joined = _merge_caption_continuations([c_left, c_right], rules=[], profile=JA_PROFILE)
+        self.assertEqual(len(joined), 1)
+        self.assertEqual(joined[0].text, "図１ et1に対するインパルス応答")
+
+        # 4. Standalone equation number `(1)` is never treated as an axis label.
+        eq_tb = TextBlock(pymupdf.Rect(198, 169, 211, 179), "(1)", "text", rows=1)
+        self.assertFalse(_is_short_axis_label(eq_tb, vertical_ok=True, profile=JA_PROFILE))
+
+    def test_front_matter_logos_dropped_only_on_multipage_docs_and_never_big_cover_art(self) -> None:
+        logo_png = self._png_bytes(180, 48, (20, 90, 170))
+        badge_png = self._png_bytes(80, 39, (220, 110, 30))
+        cover_png = self._png_bytes(520, 380, (40, 130, 110))
+        # Multi-page document (8 pages): p.1 top logo + side badge and p.3 bottom logo dropped;
+        # large cover art on p.1 preserved.
+        doc = pymupdf.open()
+        p1 = doc.new_page(width=595, height=842)
+        p1.insert_image(pymupdf.Rect(85, 56, 265, 104), stream=logo_png, keep_proportion=False)
+        p1.insert_image(pymupdf.Rect(39, 188, 120, 227), stream=badge_png, keep_proportion=False)
+        p1.insert_image(pymupdf.Rect(35, 360, 555, 740), stream=cover_png, keep_proportion=False)
+        doc.new_page(width=595, height=842)
+        p3 = doc.new_page(width=595, height=842)
+        p3.insert_image(pymupdf.Rect(220, 720, 370, 765), stream=logo_png, keep_proportion=False)
+        for _ in range(5):
+            doc.new_page(width=595, height=842)
+        _ctx1, cands_p1, _ = _run_page_pipeline(doc[0], profile=ZH_PROFILE)
+        _ctx3, cands_p3, _ = _run_page_pipeline(doc[2], profile=KO_PROFILE)
+        doc.close()
+        self.assertEqual(len(cands_p1), 1)
+        self.assertGreater(cands_p1[0].rect.get_area(), 100_000.0)
+        self.assertEqual(cands_p3, [])
+
+        # Single-page document (like a 1-page demo): small uncaptioned top graphic is NOT dropped.
+        short_doc = pymupdf.open()
+        sp = short_doc.new_page(width=595, height=842)
+        sp.insert_image(pymupdf.Rect(85, 56, 265, 104), stream=logo_png, keep_proportion=False)
+        _sctx, scands, _ = _run_page_pipeline(sp, profile=ZH_PROFILE)
+        short_doc.close()
+        self.assertEqual(len(scands), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
