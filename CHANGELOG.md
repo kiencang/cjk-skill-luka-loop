@@ -2,6 +2,16 @@
 
 Phiên bản hiện tại của Skill ghi trong tệp [version.txt](./version.txt). Bản phát hành đầy đủ xem tại [GitHub Releases](https://github.com/kiencang/cjk-skill-luka-loop/releases).
 
+## [0.3.10] - 2026-12-28
+- **Nâng độ chính xác tách hình trên bài báo khoa học, tạp chí 2 cột, luận văn và báo cáo ngắn (cả bộ PyMuPDF lẫn bộ dự phòng trên Gemini Task):**
+  - **Chặn thủy ấn (watermark) chìm dưới văn bản Trung–Nhật–Hàn:** thủy ấn lặp qua nhiều trang (như logo trường chìm giữa trang luận văn hoặc dấu chìm nền trên sách kỹ thuật) nay được nhận diện đúng dù văn bản chữ Hán/Nhật không có dấu cách, tránh cắt nhầm dấu chìm làm ảnh hay kéo dính nhiều hình với đoạn văn xung quanh.
+  - **Lọc sạch bảng số liệu bị nhận nhầm thành hình:** chặn cả bảng chụp màn hình dán trực tiếp dưới tiêu đề bảng (`表1`, `表一`, `付表1`, `Table 1`, `<표 3-3>`) lẫn bảng 3 đường kẻ ngang kiểu học thuật nằm trên một hình khác (trả lại đúng chú thích cho hình phía dưới), trong khi vẫn giữ nguyên ảnh minh họa thật nằm bên trong ô bảng.
+  - **Bỏ qua logo cơ quan và huy hiệu bản quyền nhỏ ở các trang mở đầu tài liệu nhiều trang:** không còn cắt nhầm huy hiệu Open Access / CC-BY / DOI ở lề trang đầu bài báo, logo tổ chức đầu trang bìa hay logo đơn vị xuất bản nhỏ ở chân trang bìa trong, đồng thời vẫn bảo toàn ảnh minh họa bìa lớn và toàn bộ hình trên tài liệu ngắn 1–3 trang.
+  - **Khắc phục 3 lỗi riêng của bộ dự phòng (Gemini Task) để bám sát PyMuPDF:** giữ lại khoảng trắng khi đổi kiểu chữ trên cùng dòng (cứu trọn chú thích kiểu `Fig. 1 Design example...` không bị dính chữ rồi hút vào đáy ảnh), giữ trọn nhãn trục X xoay nghiêng 45° cùng trục Y trên biểu đồ lai ảnh–chữ, và không hút nhầm số phương trình `(1)` từ cột bên cạnh vào khung hình ở bố cục 2 cột.
+  - **Ghép chú thích gọn và đầy đủ hơn:** tự nối dòng chú thích tiếng Anh song ngữ cùng số hiệu (`图 1 / Figure 1`, `図 2 / Fig. 2`), không nuốt nhầm đoạn văn bản thân bài cỡ chữ lớn hơn ngay dưới chú thích, và nối liền chú thích bị đứt giữa dòng khi chứa ký hiệu toán có chỉ số trên/dưới.
+- Cập nhật ngắn gọn lại phần lưu ý và dung lượng gói tải về trên `README.md`.
+- Kiểm chứng qua soi mắt đợt 3 trên 150 hình + 45 trang 0-hình lấy từ 56 bài báo/luận văn/báo cáo mới (0 lỗi, 0 dòng log cảnh báo, 0 bỏ sót hình thật), đối chiếu hồi quy lại trên toàn bộ 313 trang Vòng 1–2 (từ `0.3.7` và `0.3.9` lên `0.3.10`) và toàn bộ 468 test đơn vị/bản gộp đạt 100%.
+
 ## [0.3.9] - 2026-12-28
 - **Làm gọn log và tăng nhẹ tốc độ cho bộ dự phòng (Gemini Task) với PDF nhiều font `Type3`:**
   - Chặn hàng trăm dòng cảnh báo vô hại `Could not get FontBBox from font descriptor` từ `pdfminer` khi gặp PDF xuất từ trình duyệt hoặc tài liệu CJK nhúng nhiều font `Type3` (vẫn giữ nguyên mọi cảnh báo và lỗi thật khác), giúp đầu ra sạch sẽ và đỡ tốn ngữ cảnh của Agent.
