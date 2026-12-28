@@ -2,6 +2,12 @@
 
 Phiên bản hiện tại của Skill ghi trong tệp [version.txt](./version.txt). Bản phát hành đầy đủ xem tại [GitHub Releases](https://github.com/kiencang/cjk-skill-luka-loop/releases).
 
+## [0.3.9] - 2026-12-28
+- **Làm gọn log và tăng nhẹ tốc độ cho bộ dự phòng (Gemini Task) với PDF nhiều font `Type3`:**
+  - Chặn hàng trăm dòng cảnh báo vô hại `Could not get FontBBox from font descriptor` từ `pdfminer` khi gặp PDF xuất từ trình duyệt hoặc tài liệu CJK nhúng nhiều font `Type3` (vẫn giữ nguyên mọi cảnh báo và lỗi thật khác), giúp đầu ra sạch sẽ và đỡ tốn ngữ cảnh của Agent.
+  - Bỏ qua bước nạp bảng font thừa ở lượt đọc nét vẽ vector của bộ dự phòng, giảm công xử lý lặp lại trên từng trang.
+- Cập nhật minh họa gấu trúc mẫu tiếng Trung trên README với hình bàn chân phủ lông nắm tre tự nhiên hơn và làm rõ phần mô tả hai lớp của bộ tách hình CJK.
+
 ## [0.3.8] - 2026-12-28
 - **Tăng độ phủ và độ trọn vẹn khi tách biểu đồ trên cả bộ PyMuPDF lẫn bộ dự phòng (Gemini Task):**
   - **Cứu các biểu đồ thanh ngang và thanh chồng 100% có in số liệu lên thanh:** các thanh dữ liệu biểu đồ không còn bị xóa nhầm như dải tô sáng chữ hay dải nền, giúp giữ trọn cả các biểu đồ khảo sát nhiều thanh (như `図120-7`, `그림 부록 1-나-9`).
