@@ -3,7 +3,7 @@
 Skill cho **Gemini Task**: dịch tài liệu PDF **tiếng Trung (giản thể và phồn thể), tiếng Nhật và tiếng Hàn (CJK)** sang trang HTML tiếng Việt, giữ nguyên bố cục, hình ảnh và công thức toán học.
 
 > [!WARNING]
-> **Phiên bản thử nghiệm.** Skill đang trong giai đoạn thử nghiệm, có thể còn lỗi và sẽ thay đổi trong các bản sau. Hãy đối chiếu bản dịch với tài liệu gốc trước khi sử dụng.
+> **Phiên bản thử nghiệm.** Skill đang trong giai đoạn thử nghiệm. Hãy luôn đối chiếu bản dịch với tài liệu gốc trước khi sử dụng.
 
 > [!TIP]
 > ### ⬇️ Tải Skill CJK Luka Loop: [cjk-skill-luka-loop.zip](https://github.com/kiencang/cjk-skill-luka-loop/releases/latest/download/cjk-skill-luka-loop.zip)
@@ -33,7 +33,7 @@ Dưới đây là 3 tài liệu khoa học mẫu 1 trang (bản gốc bên trái
 ## Ưu điểm chính
 - Hỗ trợ **3 ngôn ngữ Đông Á (CJK)**: **tiếng Trung** (giản thể 简体 & phồn thể 繁體), **tiếng Nhật** (日本語) và **tiếng Hàn** (한국어), kể cả bản scan và sách in chữ dọc;
 - **Bộ chỉ dẫn dịch học thuật tách riêng cho từng ngôn ngữ** (tự động nạp đúng 1 bộ quy tắc theo ngôn ngữ tài liệu): tiếng Trung (phiên Hán Việt, Đông y, `万`/`亿`, đơn vị truyền thống), tiếng Nhật (lọc Furigana, tên riêng Romaji, niên hiệu & năm tài khóa `年度`, `万`/`億`/`兆`, từ vay mượn Katakana), tiếng Hàn (xử lý ký tự lỗi từ HWP, tên riêng La-tinh hóa chuẩn, `만`/`억`/`조`, từ vay mượn Hangul);
-- Rất **nhỏ gọn**, chỉ khoảng 300 KB, dễ dùng với cả người không rành về công nghệ;
+- Rất **nhỏ gọn**, chỉ khoảng 350 KB, dễ dùng với cả người không rành về công nghệ;
 - Tận dụng được **ngưỡng miễn phí cao** của Gemini, tài khoản trả phí hay miễn phí đều dùng được;
 - Bảo toàn **định dạng tốt**, bao gồm bố cục, hình ảnh & công thức toán học phức tạp;
 - Có thể **dịch liền mạch** nguyên một cuốn lên đến 500 trang(*), giữ thuật ngữ thống nhất xuyên suốt trong quá trình dịch;
