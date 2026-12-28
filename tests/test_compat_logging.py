@@ -37,6 +37,10 @@ class TestPdfminerDebugMute(unittest.TestCase):
         self.compat._PDFMINER_DEBUG_MUTED = False
         for lg in _pdfminer_loggers():
             lg.__dict__.pop("debug", None)
+        font_lg = logging.getLogger("pdfminer.pdffont")
+        font_lg.filters[:] = [
+            f for f in font_lg.filters if not isinstance(f, self.compat._FontBBoxWarningFilter)
+        ]
 
     def _open_and_read(self) -> None:
         doc = self.compat.open(str(SAMPLE))
@@ -57,6 +61,47 @@ class TestPdfminerDebugMute(unittest.TestCase):
         logging.getLogger("pdfminer").setLevel(logging.DEBUG)
         self._open_and_read()
         self.assertNotIn("debug", logging.getLogger("pdfminer.psparser").__dict__)
+        font_lg = logging.getLogger("pdfminer.pdffont")
+        self.assertFalse(any(isinstance(f, self.compat._FontBBoxWarningFilter) for f in font_lg.filters))
+
+    def test_harmless_fontbbox_warning_is_filtered_while_other_warnings_survive(self) -> None:
+        self._open_and_read()
+        font_lg = logging.getLogger("pdfminer.pdffont")
+        records: list[str] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record.getMessage())
+
+        handler = _Capture()
+        font_lg.addHandler(handler)
+        try:
+            font_lg.warning(
+                "Could not get FontBBox from font descriptor because %r cannot be parsed as 4 floats",
+                None,
+            )
+            font_lg.warning("Unrelated real font warning")
+            font_lg.error("Could not get FontBBox from font descriptor error-level")
+        finally:
+            font_lg.removeHandler(handler)
+        self.assertEqual(
+            records,
+            ["Unrelated real font warning", "Could not get FontBBox from font descriptor error-level"],
+        )
+
+    def test_drawings_pass_skips_font_loading(self) -> None:
+        from unittest import mock
+
+        import pdfminer.pdfinterp as pi
+
+        doc = self.compat.open(str(SAMPLE))
+        try:
+            with mock.patch.object(pi.PDFResourceManager, "get_font", side_effect=AssertionError("font loaded")) as mf:
+                drawings = doc[0].get_drawings(extended=True)
+            self.assertGreater(len(drawings), 0)
+            mf.assert_not_called()
+        finally:
+            doc.close()
 
 
 if __name__ == "__main__":

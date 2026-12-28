@@ -1427,7 +1427,18 @@ def _extract_drawings_with_clips(
                 finally:
                     self.device.current_clip = saved_clip
 
-        # Skip text operators completely for speed
+        def init_resources(self, resources) -> None:
+            # Skip /Font parsing: this pass extracts only vector paths, clip regions, and shadings.
+            if resources:
+                raw = dict_value(resources)
+                if isinstance(raw, dict) and "Font" in raw:
+                    super().init_resources({k: v for k, v in raw.items() if k != "Font"})
+                    self.resources = resources
+                    return
+            super().init_resources(resources)
+
+        # Skip text & font operators completely for speed
+        def do_Tf(self, fontid, fontsize): pass
         def do_Tj(self, s): pass
         def do_TJ(self, seq): pass
         def do__q(self, s): pass
@@ -2410,14 +2421,26 @@ def _noop(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
+class _FontBBoxWarningFilter:
+    """Drop pdfminer.six's harmless per-Type3-font 'Could not get FontBBox' spam while keeping real warnings."""
+
+    def filter(self, record: Any) -> bool:
+        return not (
+            getattr(record, "levelname", "") == "WARNING"
+            and isinstance(getattr(record, "msg", None), str)
+            and record.msg.startswith("Could not get FontBBox from font descriptor")
+        )
+
+
 def _mute_pdfminer_debug() -> None:
-    """Make pdfminer's per-token `log.debug(...)` calls free when DEBUG logging is off.
+    """Make pdfminer's per-token `log.debug(...)` calls free when DEBUG logging is off, and filter harmless
+    per-Type3-font `FontBBox` warnings from `pdfminer.pdffont`.
 
     pdfminer logs every token it parses at DEBUG level: millions of calls on a dense page. Even when nothing is
     printed, each call still pays for a method call plus a level check (about 7% of the fallback engine's time).
-    This rebinds `debug` to a no-op on pdfminer's own loggers only, and only on those for which DEBUG is not
-    enabled at that point, so turning on DEBUG logging before the first PDF is opened still shows everything.
-    No output of pdfminer changes: only log calls that would have been discarded are skipped.
+    This rebinds `debug` to a no-op on pdfminer's own loggers only, and attaches a narrow filter on
+    `pdfminer.pdffont` for the known harmless Type3 `FontBBox` warning — only when DEBUG is not enabled beforehand,
+    so turning on DEBUG logging before the first PDF is opened still shows everything.
     """
     global _PDFMINER_DEBUG_MUTED
     if _PDFMINER_DEBUG_MUTED:
@@ -2436,6 +2459,11 @@ def _mute_pdfminer_debug() -> None:
         logger = logging.getLogger(name)
         if not logger.isEnabledFor(logging.DEBUG):
             logger.debug = _noop  # type: ignore[method-assign]
+    font_logger = logging.getLogger("pdfminer.pdffont")
+    if not font_logger.isEnabledFor(logging.DEBUG) and not any(
+        isinstance(f, _FontBBoxWarningFilter) for f in font_logger.filters
+    ):
+        font_logger.addFilter(_FontBBoxWarningFilter())
 
 
 class Document:
