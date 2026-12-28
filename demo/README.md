@@ -8,7 +8,7 @@ Các tệp trong thư mục này dùng để **kiểm thử nhanh và minh họa
 
 | Ngôn ngữ | Chủ đề | Bản gốc (HTML & PDF 1 trang) | Bản dịch tiếng Việt | Ảnh so sánh |
 |---|---|---|---|---|
-| Tiếng Trung (giản thể) | Nghịch lý tiến hóa của gấu trúc khổng lồ | `zh_giant_panda_paradox.pdf`, `zh_giant_panda_paradox.html` | `giai_ma_nghich_ly_gau_truc_khong_lo.html` | `demo-zh.png` |
+| Tiếng Trung (giản thể) | Nghịch lý tiến hóa của gấu trúc khổng lồ | `zh_giant_panda_paradox.pdf`, `zh_giant_panda_paradox.html` | `giai_ma_nghich_ly_gau_truc_khong_lo.html` | `demo-zh-1.png` |
 | Tiếng Nhật | Mô phỏng sinh học trên tàu Shinkansen & chim bói cá | `ja_shinkansen_kingfisher.pdf`, `ja_shinkansen_kingfisher.html` | `mo_phong_sinh_hoc_tau_shinkansen.html` | `demo-ja.png` |
 | Tiếng Hàn | Khoa học vi sinh trong hũ sành Onggi lên men kim chi | `ko_onggi_kimchi_fermentation.pdf`, `ko_onggi_kimchi_fermentation.html` | `khoa_hoc_vi_sinh_hu_sanh_onggi.html` | `demo-ko.png` |
 

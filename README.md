@@ -16,7 +16,7 @@ Skill cho **Gemini Task**: dịch tài liệu PDF **tiếng Trung (giản thể 
 Dưới đây là 3 tài liệu khoa học mẫu 1 trang (bản gốc bên trái, bản dịch tiếng Việt giữ bố cục bên phải) do `cjk-skill-luka-loop` tạo ra.
 
 <p align="center">
-  <img src="demo/demo-zh.png" alt="Minh họa dịch tiếng Trung sang tiếng Việt giữ bố cục: Nghịch lý gấu trúc khổng lồ">
+  <img src="demo/demo-zh-1.png" alt="Minh họa dịch tiếng Trung sang tiếng Việt giữ bố cục: Nghịch lý gấu trúc khổng lồ">
   <br><em><strong>Tiếng Trung:</strong> bản gốc (trái) và bản dịch tiếng Việt giữ bố cục (phải).</em>
 </p>
 
